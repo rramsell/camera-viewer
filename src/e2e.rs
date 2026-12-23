@@ -120,8 +120,9 @@ async fn e2e_server() {
     let handle = axum_server::Handle::new();
     tokio::spawn(state.saves.clone().run());
     let app = router(state.clone());
+    let connections = state.connections.clone();
     let (server_cfg, server_handle) = (cfg.clone(), handle.clone());
-    tokio::spawn(async move { serve(&server_cfg, app, server_handle).await });
+    tokio::spawn(async move { serve(&server_cfg, app, connections, server_handle).await });
     let port = handle.listening().await.expect("the server starts").port();
     println!("{}", json!({"port": port, "password": UI_PASSWORD}));
 

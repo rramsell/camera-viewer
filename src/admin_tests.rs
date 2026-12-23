@@ -394,6 +394,58 @@ async fn a_stranger_cannot_hold_a_connection_with_a_slow_body() {
     assert_eq!(answer, "", "someone signed in has longer");
 }
 
+/// One request on a connection that is already open, and its answer without the body.
+async fn next_answer(stream: &mut TcpStream, token: &str) -> String {
+    let head =
+        format!("HEAD /healthz HTTP/1.1\r\nHost: x\r\nCookie: __Host-session={token}\r\n\r\n");
+    let _ = stream.write_all(head.as_bytes()).await;
+    let mut answer = Vec::new();
+    while !answer.ends_with(b"\r\n\r\n") {
+        match stream.read_u8().await {
+            Ok(byte) => answer.push(byte),
+            Err(_) => break,
+        }
+    }
+    String::from_utf8(answer).unwrap().to_lowercase()
+}
+
+#[tokio::test]
+async fn strangers_cannot_hold_every_connection() {
+    let a = Admin::new("crowd").await;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = crate::router(a.site.state.clone());
+    let limited = crate::tls::Limited(a.site.state.connections.clone());
+    let server = axum_server::from_tcp(listener).unwrap().acceptor(limited);
+    let service = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
+    tokio::spawn(server.serve(service));
+
+    // As Tailscale Serve does it, several people one after another on one connection.
+    let mut shared = TcpStream::connect(address).await.unwrap();
+    for _ in 0..3 {
+        let answer = next_answer(&mut shared, TOKEN).await;
+        assert!(answer.starts_with("http/1.1 200") && !answer.contains("close"));
+    }
+    let answer = next_answer(&mut shared, "nobody").await;
+    assert!(answer.starts_with("http/1.1 200") && answer.contains("connection: close"));
+    let end = tokio::time::timeout(Duration::from_secs(2), shared.read_u8()).await;
+    assert!(end.expect("closed after the answer").is_err());
+
+    let mut device = TcpStream::connect(address).await.unwrap();
+    assert!(next_answer(&mut device, TOKEN).await.contains("200"));
+    let mut crowd = Vec::new();
+    for _ in 0..300 {
+        crowd.push(TcpStream::connect(address).await.unwrap());
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let answer = next_answer(&mut device, TOKEN).await;
+    assert!(answer.contains("200"), "an open connection stays: {answer}");
+    let mut new = TcpStream::connect(address).await.unwrap();
+    let answer = next_answer(&mut new, TOKEN).await;
+    assert!(answer.contains("200"), "and a new one gets in: {answer}");
+}
+
 #[tokio::test]
 async fn names_are_checked_and_shown_at_once() {
     let a = Admin::new("names").await;

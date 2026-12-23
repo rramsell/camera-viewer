@@ -71,6 +71,7 @@ pub struct AppState {
     pub recordings: Arc<Recordings>,
     pub saves: Arc<Saves>,
     pub names: Arc<Names>,
+    pub connections: Arc<tls::Connections>,
     pub started: Instant,
 }
 
@@ -88,6 +89,7 @@ impl AppState {
             sign_ins: Arc::new(Limiter::for_passwords()),
             saves: Saves::new(&cfg, &dvr),
             names: Arc::new(Names::load(&cfg)),
+            connections: Arc::default(),
             started: Instant::now(),
             recordings: Recordings::new(dvr, &cfg.cameras),
             cfg,
@@ -140,6 +142,7 @@ fn router(state: AppState) -> Router {
         .layer(from_fn(auth::same_origin))
         .layer(from_fn(pages::time_limit))
         .layer(from_fn(pages::security_headers))
+        .layer(from_fn_with_state(state.clone(), auth::make_way))
         .with_state(state)
 }
 
@@ -165,11 +168,12 @@ async fn main() {
     let (devices, saves) = (state.devices.clone(), state.saves.clone());
     tokio::spawn(saves.clone().run());
 
+    let connections = state.connections.clone();
     let app = router(state);
 
     let handle = axum_server::Handle::new();
     tokio::spawn(shutdown_on_signal(handle.clone()));
-    if let Err(e) = serve(&cfg, app, handle).await {
+    if let Err(e) = serve(&cfg, app, connections, handle).await {
         eprintln!("error: {e}");
         std::process::exit(1);
     }
@@ -182,6 +186,7 @@ async fn main() {
 async fn serve(
     cfg: &Config,
     app: Router,
+    connections: Arc<tls::Connections>,
     handle: axum_server::Handle<SocketAddr>,
 ) -> Result<(), String> {
     // ring lacks post-quantum key exchange, which isn't needed for a LAN/Tailscale service.
@@ -204,7 +209,7 @@ async fn serve(
         cfg.cameras,
         cfg.tls_hosts.join(", ")
     );
-    let acceptor = RustlsAcceptor::new(tls).acceptor(tls::Limited::new());
+    let acceptor = RustlsAcceptor::new(tls).acceptor(tls::Limited(connections));
     let mut server = axum_server::bind(addr).acceptor(acceptor).handle(handle);
     let http = server.http_builder();
     http.http1()
@@ -216,7 +221,7 @@ async fn serve(
         .keep_alive_interval(HEADER_TIMEOUT)
         .max_concurrent_streams(16);
     server
-        .serve(app.into_make_service())
+        .serve(app.into_make_service_with_connect_info::<SocketAddr>())
         .await
         .map_err(|e| format!("server stopped: {e}"))
 }

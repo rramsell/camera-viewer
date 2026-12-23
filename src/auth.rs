@@ -1,8 +1,9 @@
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use axum::body::{to_bytes, Body};
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::uri::Authority;
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::Next;
@@ -97,6 +98,22 @@ pub async fn same_origin(req: Request, next: Next) -> Response {
         return StatusCode::FORBIDDEN.into_response();
     }
     next.run(req).await
+}
+
+/// Notes whether a connection is used by someone who is signed in, and closes it after the
+/// answer if not, so that strangers hold none. Behind Tailscale Serve that is safe: it is
+/// told, and opens another one for the next request, whoever sends that.
+pub async fn make_way(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    let signed_in = is_authed(&state, req.headers());
+    if let Some(ConnectInfo(from)) = req.extensions().get::<ConnectInfo<SocketAddr>>() {
+        state.connections.used(*from, signed_in);
+    }
+    let mut resp = next.run(req).await;
+    if !signed_in {
+        resp.headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    }
+    resp
 }
 
 /// How long someone who is not signed in may take to send a form. It is one packet, and
