@@ -83,7 +83,7 @@ impl AppState {
             )),
             snapshots: Arc::new(Snapshots::new(&cfg.cameras)),
             feeds: Feeds::new(cfg.clone()),
-            sign_ins: Arc::new(auth::sign_in_limiter()),
+            sign_ins: Arc::new(Limiter::for_passwords()),
             saves: Saves::new(&cfg, &dvr),
             names: Arc::new(Names::load(&cfg)),
             started: Instant::now(),
@@ -133,7 +133,8 @@ fn router(state: AppState) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .merge(api)
         // Nothing that a page sends is longer, and signing in is open to anyone.
-        .layer(DefaultBodyLimit::max(4096))
+        .layer(DefaultBodyLimit::max(pages::MAX_BODY))
+        .layer(from_fn_with_state(state.clone(), auth::hurry_strangers))
         .layer(from_fn(auth::same_origin))
         .layer(from_fn(pages::time_limit))
         .layer(from_fn(pages::security_headers))

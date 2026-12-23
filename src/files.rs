@@ -24,6 +24,7 @@ pub fn write_private(path: &str, contents: &str) -> std::io::Result<()> {
 
 /// Saves a file on its own thread, so request handlers never wait for
 /// the disk. If several saves queue up, only the newest contents are written.
+#[derive(Clone)]
 pub struct Writer {
     shared: Arc<(Mutex<WriterState>, Condvar)>,
 }
@@ -31,7 +32,11 @@ pub struct Writer {
 #[derive(Default)]
 struct WriterState {
     pending: Option<String>,
-    busy: bool,
+    /// How many contents were submitted, and how many of those were dealt with.
+    submitted: u64,
+    done: u64,
+    /// The last write did not work.
+    failed: bool,
 }
 
 impl Writer {
@@ -44,17 +49,19 @@ impl Writer {
             .spawn(move || {
                 let (lock, changed) = &*thread_shared;
                 loop {
-                    let json = {
+                    let (json, number) = {
                         let mut state = changed
                             .wait_while(lock.lock().unwrap(), |s| s.pending.is_none())
                             .unwrap();
-                        state.busy = true;
-                        state.pending.take().unwrap_or_default()
+                        (state.pending.take().unwrap_or_default(), state.submitted)
                     };
-                    if let Err(e) = write_private(&path, &json) {
+                    let written = write_private(&path, &json);
+                    if let Err(e) = &written {
                         eprintln!("could not save {what} to {path}: {e}");
                     }
-                    lock.lock().unwrap().busy = false;
+                    let mut state = lock.lock().unwrap();
+                    (state.done, state.failed) = (number, written.is_err());
+                    drop(state);
                     changed.notify_all();
                 }
             })
@@ -64,17 +71,27 @@ impl Writer {
 
     pub fn submit(&self, json: String) {
         let (lock, changed) = &*self.shared;
-        lock.lock().unwrap().pending = Some(json);
+        let mut state = lock.lock().unwrap();
+        state.pending = Some(json);
+        state.submitted += 1;
+        drop(state);
         changed.notify_all();
     }
 
-    /// Waits until everything submitted so far is on disk.
-    pub fn flush(&self) {
+    /// Waits until everything submitted so far is on disk, or returns false if that
+    /// did not work.
+    pub fn flush(&self) -> bool {
         let (lock, changed) = &*self.shared;
-        drop(
-            changed
-                .wait_while(lock.lock().unwrap(), |s| s.pending.is_some() || s.busy)
-                .unwrap(),
-        );
+        let state = lock.lock().unwrap();
+        let wanted = state.submitted;
+        let state = changed.wait_while(state, |s| s.done < wanted).unwrap();
+        !state.failed
+    }
+
+    /// The same, for a request that is about to say that a change is done.
+    pub async fn saved(&self) -> bool {
+        let writer = self.clone();
+        let flush = tokio::task::spawn_blocking(move || writer.flush());
+        flush.await.unwrap_or(false)
     }
 }

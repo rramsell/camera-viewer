@@ -12,6 +12,8 @@ use crate::config::Config;
 use crate::devices::hex;
 use crate::{auth, AppState};
 
+/// Nothing that a page sends is longer.
+pub const MAX_BODY: usize = 4096;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const INDEX_HTML: &str = include_str!("../web/index.html");
 

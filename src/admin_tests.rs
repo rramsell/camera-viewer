@@ -4,6 +4,9 @@ use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::Arc;
 
 use serde_json::{json, Value};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 
 use crate::dvr::fake::{quick, PASSWORD, USER};
 use crate::feed::Feeds;
@@ -255,27 +258,140 @@ async fn changes_need_the_password_again_after_a_while() {
 }
 
 #[tokio::test]
-async fn guessing_the_password_shares_the_limit_of_signing_in() {
+async fn others_guessing_never_keeps_the_owner_from_removing_a_lost_phone() {
     let a = Admin::new("guess").await;
-    a.site.state.devices.forget_proofs();
-    for _ in 0..10 {
-        assert_eq!(a.prove("wrong").await.0, 403);
+    let devices = &a.site.state.devices;
+    devices.add("lost-phone", "lost".into(), true);
+    devices.forget_proofs();
+    let list = a.site.json("/api/devices").await;
+    let lost = list.as_array().unwrap().iter().find(|d| d["me"] == false);
+    let remove = format!("id={}", lost.unwrap()["id"].as_str().unwrap());
+
+    // Someone on the network guesses at the sign-in page until it takes no more, and
+    // whoever has the phone guesses there.
+    for n in 0..12 {
+        let status = a.site.post_form("/login", "none", &a.own, "password=x");
+        assert_eq!(status.await, if n < 10 { 401 } else { 429 });
     }
+    let theirs = async |password: &str| {
+        let body = json!({ "password": password }).to_string();
+        let path = "/api/password";
+        a.site.post(path, Some("lost-phone"), &a.own, &body).await
+    };
     let wait = (429, json!({"error": "wait"}));
-    assert_eq!(a.prove("wrong").await, wait);
-    assert_eq!(
-        a.prove(UI_PASSWORD).await,
-        wait,
-        "even the right one has to wait"
-    );
+    for n in 0..12 {
+        let answer = theirs("wrong").await;
+        assert_eq!(answer.0, if n < 10 { 403 } else { 429 });
+    }
+    assert_eq!(theirs(UI_PASSWORD).await, wait, "the right one waits too");
+
+    assert_eq!(a.prove(UI_PASSWORD).await.0, 204);
+    let answer = a.site.post_form("/devices", TOKEN, &a.own, &remove).await;
+    assert_eq!(answer, 303);
+    assert!(devices.check("lost-phone").is_none());
+
+    // New sign-ins have to wait, but signing out never does.
     let sign_in = format!("password={UI_PASSWORD}");
-    assert_eq!(
-        a.site.post_form("/login", "none", &a.own, &sign_in).await,
-        429
-    );
-    // Signing out never needs it.
+    let status = a.site.post_form("/login", "none", &a.own, &sign_in).await;
+    assert_eq!(status, 429);
     assert_eq!(a.site.post_form("/logout", TOKEN, &a.own, "").await, 303);
     assert_eq!(a.site.get("/api/health", Some(TOKEN)).await.0, 401);
+}
+
+/// Keeps a file in the data folder from being written, as a full or broken disk would.
+fn break_file(a: &Admin, name: &str) {
+    std::fs::create_dir(a.site.dir.join(format!("{name}.tmp"))).unwrap();
+}
+
+#[tokio::test]
+async fn a_change_that_is_not_on_disk_is_not_called_done() {
+    let a = Admin::new("unsaved").await;
+    let devices = &a.site.state.devices;
+    for token in ["one", "two", "three"] {
+        devices.add(token, token.into(), true);
+    }
+    devices.flush();
+    break_file(&a, "devices.json");
+    break_file(&a, "cameras.json");
+    let unsaved = (500, json!({"error": "not_saved"}));
+
+    let list = a.site.json("/api/devices").await;
+    let one = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["label"] == "one");
+    let form = format!("id={}", one.unwrap()["id"].as_str().unwrap());
+    let status = a.site.post_form("/devices", TOKEN, &a.own, &form).await;
+    assert_eq!(status, 500);
+    assert!(devices.check("one").is_none(), "signed out all the same");
+    let (_, head, _) = a.site.send_form("/logout", "two", &a.own, "").await;
+    assert!(head.contains("location: /login?unsaved"), "{head}");
+    assert!(devices.check("two").is_none());
+    let status = a
+        .site
+        .post_form("/devices", TOKEN, &a.own, "others=1")
+        .await;
+    assert_eq!(status, 500);
+    assert!(devices.check("three").is_none());
+    assert_eq!(a.rename("Porch").await, unsaved);
+    assert_eq!(a.site.state.names.get(1), "Porch");
+
+    // Once there is room again it is done, and so is what failed before.
+    for name in ["devices.json", "cameras.json"] {
+        std::fs::remove_dir(a.site.dir.join(format!("{name}.tmp"))).unwrap();
+    }
+    let status = a
+        .site
+        .post_form("/devices", TOKEN, &a.own, "others=1")
+        .await;
+    assert_eq!(status, 303);
+    let text = std::fs::read_to_string(a.site.dir.join("devices.json")).unwrap();
+    assert!(!text.contains("\"one\"") && !text.contains("\"three\""));
+    assert_eq!(a.rename("Porch").await.0, 200);
+}
+
+/// Sends the start of a body and no more, and says what came back and after how long.
+async fn trickle(a: &Admin, path: &str, token: &str) -> (String, Duration) {
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nCookie: __Host-session={token}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 100\r\n\r\n",
+        a.site.host, a.own
+    );
+    let started = std::time::Instant::now();
+    let mut stream = TcpStream::connect(&a.site.host).await.unwrap();
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    let mut read = Box::pin(async {
+        let (mut from, mut to) = stream.split();
+        let write = async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let _ = to.write_all(b"a").await;
+            }
+        };
+        tokio::select! {
+            _ = from.read_to_string(&mut answer) => {}
+            () = write => {}
+        }
+    });
+    let _ = tokio::time::timeout(Duration::from_secs(3), &mut read).await;
+    drop(read);
+    (answer, started.elapsed())
+}
+
+#[tokio::test]
+async fn a_stranger_cannot_hold_a_connection_with_a_slow_body() {
+    let a = Admin::new("trickle").await;
+    for path in ["/login", "/devices", "/log", "/api/password"] {
+        let (answer, took) = trickle(&a, path, "nobody").await;
+        assert!(!answer.is_empty(), "{path}: held for {took:?}");
+        assert!(
+            took < Duration::from_secs(2),
+            "{path}: closed after {took:?}"
+        );
+    }
+    let (answer, _) = trickle(&a, "/log", TOKEN).await;
+    assert_eq!(answer, "", "someone signed in has longer");
 }
 
 #[tokio::test]

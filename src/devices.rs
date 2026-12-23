@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::num::NonZeroU32;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ring::pbkdf2;
@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::files::Writer;
+use crate::limit::Limiter;
 
 /// Browsers cap cookie lifetimes at 400 days.
 pub const TRUSTED_SECS: u64 = 400 * 24 * 3600;
@@ -40,6 +41,14 @@ pub struct Device {
     /// When the web password was last entered on it. Forgotten at a restart.
     #[serde(skip)]
     proved: Option<u64>,
+    /// Its own allowance of wrong passwords, so that nobody else can use it up. It goes
+    /// when the device does, so there are never more of them than devices.
+    #[serde(skip, default = "guesses")]
+    guesses: Arc<Limiter>,
+}
+
+fn guesses() -> Arc<Limiter> {
+    Arc::new(Limiter::for_passwords())
 }
 
 /// The saved file.
@@ -159,6 +168,12 @@ impl Devices {
         self.writer.flush();
     }
 
+    /// The same, and whether it worked. If not, a device that was signed out stays so
+    /// only until the program starts again.
+    pub async fn saved(&self) -> bool {
+        self.writer.saved().await
+    }
+
     pub fn add(&self, token: &str, label: String, trusted: bool) {
         self.add_at(token, label, trusted, now());
     }
@@ -171,6 +186,7 @@ impl Devices {
             expires: t + if trusted { TRUSTED_SECS } else { SESSION_SECS },
             trusted,
             proved: Some(t),
+            guesses: guesses(),
         };
         let mut map = self.by_hash.lock().unwrap();
         map.insert(hash(token), device);
@@ -202,6 +218,12 @@ impl Devices {
         let device = device.clone();
         self.save(&map);
         Some(device)
+    }
+
+    /// The device's allowance of wrong passwords.
+    pub fn guesses(&self, token: &str) -> Option<Arc<Limiter>> {
+        let map = self.by_hash.lock().unwrap();
+        map.get(&hash(token)).map(|d| d.guesses.clone())
     }
 
     /// Notes that the web password was just entered on this device.
@@ -256,12 +278,15 @@ impl Devices {
         }
     }
 
-    pub fn remove_token(&self, token: &str) {
+    /// Returns whether it was signed in.
+    pub fn remove_token(&self, token: &str) -> bool {
         let mut map = self.by_hash.lock().unwrap();
-        if map.remove(&hash(token)).is_some() {
+        let found = map.remove(&hash(token)).is_some();
+        if found {
             self.save(&map);
             self.removed.send_replace(());
         }
+        found
     }
 
     pub fn remove_id(&self, id: &str) {

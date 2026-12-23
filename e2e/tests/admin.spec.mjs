@@ -95,6 +95,25 @@ test('after a while the password is needed again @once', async ({ page, open, se
   await other.close();
 });
 
+test('a change that cannot be written down says so @once', async ({ page, open, server, browser }) => {
+  const other = await browser.newContext({ ignoreHTTPSErrors: true });
+  await other.request.post(`${server.url}/login`, { form: { password: server.password, remember: 'on' }, headers: { origin: server.url } });
+  await open('/admin', { now: null });
+  await expect(page.locator('.device')).toHaveCount(2);
+  await server.tell({ unwritable: true });
+  await rename(page, 1, 'Porch');
+  await expect(page.locator('#toast')).toContainText('may be undone when the viewer restarts');
+  await expect(part(page, 'camera-1').locator('b')).toHaveText('Porch');
+  await page.getByRole('button', { name: /^Remove / }).click();
+  await expect(page.locator('#toast')).toHaveText(/^Device signed out for now\. .*may be undone/);
+  await expect(page.locator('.device')).toHaveCount(1);
+  expect((await other.request.get(`${server.url}/api/health`)).status()).toBe(401);
+  await page.getByRole('button', { name: 'Sign out of this device' }).click();
+  await expect(page.locator('#unsaved')).toBeVisible();
+  await expect(page.locator('#ended')).toBeHidden();
+  await other.close();
+});
+
 test('problems come first, in plain words @once', async ({ page, open, server }) => {
   await server.tell({ login_ack: 12 });
   await open(`/recordings?date=${DAY}`);

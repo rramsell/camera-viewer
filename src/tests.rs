@@ -126,6 +126,17 @@ impl Site {
 
     /// Sends a form, as the pages do. Returns the status.
     pub async fn post_form(&self, path: &str, token: &str, origin: &str, body: &str) -> u16 {
+        self.send_form(path, token, origin, body).await.0
+    }
+
+    /// The same, but returns the head and body of the answer too.
+    pub async fn send_form(
+        &self,
+        path: &str,
+        token: &str,
+        origin: &str,
+        body: &str,
+    ) -> (u16, String, String) {
         let mut stream = TcpStream::connect(&self.host).await.unwrap();
         let request = format!(
             "POST {path} HTTP/1.1\r\nHost: {}\r\nCookie: __Host-session={token}\r\nOrigin: {origin}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -135,7 +146,8 @@ impl Site {
         stream.write_all(request.as_bytes()).await.unwrap();
         let mut text = String::new();
         stream.read_to_string(&mut text).await.unwrap();
-        text[9..12].parse().unwrap()
+        let (head, body) = text.split_once("\r\n\r\n").unwrap();
+        (head[9..12].parse().unwrap(), head.into(), body.into())
     }
 
     pub async fn json(&self, path: &str) -> Value {

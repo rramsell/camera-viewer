@@ -1,6 +1,6 @@
-//! A shared allowance that refills over time. It is global rather than per
-//! address because, behind Docker and Tailscale Serve, every client appears to
-//! come from the same one.
+//! An allowance that refills over time. New sign-ins share one rather than having one
+//! per address because, behind Docker and Tailscale Serve, every client appears to
+//! come from the same one. Devices that are signed in each have their own.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -19,6 +19,11 @@ impl Limiter {
             refill,
             state: Mutex::new((f64::from(burst), Instant::now())),
         }
+    }
+
+    /// Ten wrong passwords at once, then two a minute.
+    pub fn for_passwords() -> Self {
+        Limiter::new(10, Duration::from_secs(30))
     }
 
     pub fn take(&self) -> bool {

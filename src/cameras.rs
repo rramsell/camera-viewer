@@ -121,9 +121,10 @@ pub async fn rename_handler(
         return refusal;
     }
     state.names.set(id, name);
-    let names = state.names.clone();
-    let _ = tokio::task::spawn_blocking(move || names.flush()).await;
     eprintln!("camera {id}: renamed");
+    if !state.names.writer.saved().await {
+        return auth::not_saved();
+    }
     Json(json!({ "id": id, "name": state.names.get(id) })).into_response()
 }
 

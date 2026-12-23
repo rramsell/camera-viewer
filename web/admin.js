@@ -1,6 +1,6 @@
 // Admin: how things are going, the saves, the cameras, and the devices that are signed in.
 
-import { FAILED, ask, withPassword } from './ask.js';
+import { FAILED, NOT_SAVED, ask, withPassword } from './ask.js';
 import { $, Failure, el, explainInto, getJson, icon, postJson, signedOut, toast } from './dom.js';
 import { cameraDetails, cameraWords, problems, recorderDetails, recorderWords, roughly, savesWords, viewerDetails } from './health.js';
 import { connection, describe, isFinished } from './saving.js';
@@ -114,7 +114,7 @@ function createHealth({ cameras }, savesList) {
     try {
       const answer = await withPassword(() => postJson(`/api/cameras/${camera.id}/name`, { name }));
       if (answer) toast('Camera renamed');
-    } catch (e) { toast(e.code === 'bad_name' ? 'That name can’t be used' : FAILED); }
+    } catch (e) { toast({ bad_name: 'That name can’t be used', not_saved: NOT_SAVED }[e.code] ?? FAILED); }
     back();
     load();
   }
@@ -210,9 +210,11 @@ export function createAdmin(config, saves) {
       toast(done);
       await load();
       $('admin').querySelector('.device .button, .actions .button:not([hidden])')?.focus();
-    } catch {
-      toast(FAILED);
+    } catch (e) {
       button.disabled = false;
+      const unsaved = e.code === 'not_saved';
+      toast(unsaved ? `${done} for now. This couldn’t be written down, so it may be undone when the viewer restarts.` : FAILED);
+      if (unsaved) await load();
     }
   }
 

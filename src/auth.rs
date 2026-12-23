@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use axum::body::{to_bytes, Body};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Request, State};
 use axum::http::uri::Authority;
@@ -12,7 +13,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::devices::{self, Device};
-use crate::limit::Limiter;
 use crate::pages;
 use crate::AppState;
 
@@ -70,12 +70,6 @@ pub fn same_secret(given: &str, expected: &str) -> bool {
     hmac::verify(&key, given.as_bytes(), tag.as_ref()).is_ok()
 }
 
-/// Ten wrong passwords at once, then two a minute, across all clients together.
-/// Devices already signed in are not affected when it runs out.
-pub fn sign_in_limiter() -> Limiter {
-    Limiter::new(10, Duration::from_secs(30))
-}
-
 /// Whether the request's `Origin` is this site. Browsers send it on every POST
 /// and WebSocket handshake. Other machines in a tailnet are "same-site", so the
 /// cookie's `SameSite` attribute alone does not keep their pages out.
@@ -98,6 +92,24 @@ pub async fn same_origin(req: Request, next: Next) -> Response {
         return StatusCode::FORBIDDEN.into_response();
     }
     next.run(req).await
+}
+
+/// How long someone who is not signed in may take to send a form. It is one packet, and
+/// this is enough for a phone with a poor connection to send it four times.
+const STRANGERS_BODY: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 8_000 });
+
+/// Reads what someone who is not signed in sends before anything else looks at it, so
+/// that a body that trickles in cannot hold a connection for long.
+pub async fn hurry_strangers(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    if matches!(*req.method(), Method::GET | Method::HEAD) || is_authed(&state, req.headers()) {
+        return next.run(req).await;
+    }
+    let (parts, body) = req.into_parts();
+    match tokio::time::timeout(STRANGERS_BODY, to_bytes(body, pages::MAX_BODY)).await {
+        Ok(Ok(body)) => next.run(Request::from_parts(parts, Body::from(body))).await,
+        Ok(Err(_)) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+    }
 }
 
 /// For the JSON API: a page's script needs a status, not a redirect to sign in, and
@@ -167,10 +179,14 @@ pub async fn login_submit(
 }
 
 pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if let Some(token) = cookie_token(&headers) {
-        state.devices.remove_token(&token);
-    }
-    let mut resp = Redirect::to("/login").into_response();
+    let token = cookie_token(&headers);
+    let was_in = token.is_some_and(|token| state.devices.remove_token(&token));
+    let to = if was_in && !state.devices.saved().await {
+        "/login?unsaved"
+    } else {
+        "/login"
+    };
+    let mut resp = Redirect::to(to).into_response();
     resp.headers_mut().insert(
         header::SET_COOKIE,
         HeaderValue::from_static(
@@ -186,8 +202,16 @@ pub struct Proof {
     password: String,
 }
 
-/// Takes the web password again, for changes that `recently_proved` guards. Wrong ones
-/// count towards the same limit as those at sign-in.
+/// The answer when a change was made but could not be written to disk, so that it may be
+/// undone when the program starts again.
+pub fn not_saved() -> Response {
+    let error = Json(json!({ "error": "not_saved" }));
+    (StatusCode::INTERNAL_SERVER_ERROR, error).into_response()
+}
+
+/// Takes the web password again, for changes that `recently_proved` guards. Each device
+/// has its own limit: nobody who is guessing elsewhere can keep the owner from signing
+/// out a lost phone.
 pub async fn prove_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -197,14 +221,17 @@ pub async fn prove_handler(
     let Some((token, Json(proof))) = cookie_token(&headers).zip(body.ok()) else {
         return refuse(StatusCode::BAD_REQUEST, "bad_request").into_response();
     };
-    if !state.sign_ins.take() {
+    let Some(guesses) = state.devices.guesses(&token) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    if !guesses.take() {
         return refuse(StatusCode::TOO_MANY_REQUESTS, "wait").into_response();
     }
     if !same_secret(&proof.password, &state.cfg.ui_password) {
         eprintln!("password for a change: wrong");
         return refuse(StatusCode::FORBIDDEN, "wrong_password").into_response();
     }
-    state.sign_ins.give_back();
+    guesses.give_back();
     state.devices.prove(&token);
     StatusCode::NO_CONTENT.into_response()
 }
@@ -266,6 +293,9 @@ pub async fn devices_remove(
         state.devices.remove_others(&token);
     } else if let Some(id) = form.id {
         state.devices.remove_id(&id);
+    }
+    if !state.devices.saved().await {
+        return not_saved();
     }
     Redirect::to("/admin").into_response()
 }

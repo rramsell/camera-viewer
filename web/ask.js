@@ -53,6 +53,8 @@ const PROBLEMS = {
   wait: 'Too many wrong passwords. Wait a minute, then try again.',
 };
 export const FAILED = 'That didn’t work. Try again.';
+/** For a change that was made but could not be written to the disk. */
+export const NOT_SAVED = 'Done, but it couldn’t be written down: it may be undone when the viewer restarts';
 
 async function prove(password) {
   try { await postJson('/api/password', { password }); return ''; } catch (e) { return PROBLEMS[e.code] ?? FAILED; }

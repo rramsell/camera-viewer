@@ -41,6 +41,8 @@ struct Command {
     /// How the next uploads go wrong, and whether Proton is signed out.
     uploads: Option<Vec<String>>,
     signed_out: Option<bool>,
+    /// Makes every write to the data folder fail, as a full disk would.
+    unwritable: bool,
     /// As if ten minutes had passed since the password was entered.
     forget_password: bool,
     /// Goes away, with every connection.
@@ -160,6 +162,11 @@ async fn e2e_server() {
         }
         if let Some(out) = c.signed_out {
             proton.set("signed_out", json!(out));
+        }
+        if c.unwritable {
+            for file in ["devices", "cameras", "saves"] {
+                std::fs::create_dir(dir.join(format!("{file}.json.tmp"))).unwrap();
+            }
         }
         if c.forget_password {
             state.devices.forget_proofs();
