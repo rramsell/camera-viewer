@@ -11,21 +11,21 @@ setup:
     docker compose build viewer
     docker compose run --rm setup
 
-# Build and start the viewer and the uploader in the background
+# Build and start the viewer, the uploader and its proxy in the background
 up:
-    docker compose up --build -d viewer uploader
+    docker compose up --build -d viewer uploader proxy
 
-# Stop both
+# Stop them
 down:
     docker compose down
 
-# Restart both without rebuilding, with the current .env
+# Restart them without rebuilding, with the current .env
 restart:
-    docker compose up -d --force-recreate viewer uploader
+    docker compose up -d --force-recreate viewer uploader proxy
 
 # Follow the logs
 logs:
-    docker compose logs -f viewer uploader
+    docker compose logs -f viewer uploader proxy
 
 # Show container status
 status:

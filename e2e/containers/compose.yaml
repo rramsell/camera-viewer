@@ -19,6 +19,10 @@ services:
     image: cv-test-uploader-fake
     container_name: cv-test-uploader
     restart: !reset null
+  proxy:
+    image: cv-test-proxy
+    container_name: cv-test-proxy
+    restart: !reset null
   dvr:
     image: cv-test-dvr
     init: true

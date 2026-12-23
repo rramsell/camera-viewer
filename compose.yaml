@@ -1,3 +1,7 @@
+# About `ulimits: core: 1`, on every service: when a program crashes, WSL writes a copy of
+# its memory to the Windows disk, with whatever video and secrets are in it. A limit of 0
+# does not stop that, because WSL collects crashes through a pipe and the kernel ignores 0
+# for those. It does heed 1, which no real dump fits in.
 services:
   viewer:
     build:
@@ -13,12 +17,20 @@ services:
       - "127.0.0.1:47654:47654"
     volumes:
       - data:/data
+    # Where the file of a save is made, in memory.
+    tmpfs:
+      - /spool:size=300m,mode=0700,uid=10001,gid=10001,noexec,nosuid,nodev
+    # The ordinary network is for the DVR. It leads to the whole home network.
     networks: [default, uploads]
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: 1g
+    # With room for the largest file.
+    mem_limit: 1400m
+    # The same as mem_limit, so that no video is ever swapped to disk.
+    memswap_limit: 1400m
+    ulimits: { core: 1 }
     pids_limit: 400
 
   # Sends saved recordings to Proton Drive. Does nothing until `just setup` has made a
@@ -32,13 +44,15 @@ services:
     # Only this, never the whole .env: it has no use for the other passwords.
     environment:
       UPLOADER_TOKEN: ${UPLOADER_TOKEN:-}
+      HTTPS_PROXY: http://proxy:3128
     volumes:
       - proton:/session
-    # Video exists only here, in memory.
+    # Where a file waits for its upload, in memory.
     tmpfs:
       - /spool:size=300m,mode=0700,uid=10001,gid=10001,noexec,nosuid,nodev
       - /tmp:size=64m,mode=1777,noexec,nosuid,nodev
-    networks: [uploads, proton]
+    # Neither leads anywhere but to the viewer and to the proxy.
+    networks: [uploads, way-out]
     restart: unless-stopped
     # Reaps the helpers that gpg leaves behind.
     init: true
@@ -49,7 +63,25 @@ services:
     mem_limit: 1536m
     # The same as mem_limit, so that no video is ever swapped to disk.
     memswap_limit: 1536m
+    ulimits: { core: 1 }
     pids_limit: 200
+
+  # Takes the uploader to Proton's hosts, and to nothing else. Knows no secrets.
+  proxy:
+    build:
+      context: .
+      target: proxy
+    image: camera-viewer-proxy
+    container_name: camera-viewer-proxy
+    networks: [way-out, proton]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    memswap_limit: 128m
+    ulimits: { core: 1 }
+    pids_limit: 50
 
   setup:
     image: camera-viewer
@@ -67,6 +99,7 @@ services:
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
     security_opt: ["no-new-privileges:true"]
+    ulimits: { core: 1 }
 
 volumes:
   data:
@@ -77,5 +110,8 @@ networks:
   # Between the viewer and the uploader only.
   uploads:
     internal: true
-  # The uploader's way out to Proton.
+  # Between the uploader and the proxy only.
+  way-out:
+    internal: true
+  # The proxy's way to Proton.
   proton:

@@ -22,7 +22,7 @@ const FOLDER: &str = "security_camera_footage";
 /// Far more than the tool ever prints for one file.
 const MAX_OUTPUT: u64 = 256 * 1024;
 /// All that the tool gets to know of this program's environment. The token is not here.
-const ENVIRONMENT: [&str; 9] = [
+const ENVIRONMENT: [&str; 10] = [
     "PATH",
     "HOME",
     "GNUPGHOME",
@@ -30,6 +30,8 @@ const ENVIRONMENT: [&str; 9] = [
     "PROTON_DRIVE_CREDENTIALS_STORE",
     "PROTON_DRIVE_CACHE_DIR",
     "PROTON_DRIVE_LOG_LEVEL",
+    // The only way out. See `proxy.rs`.
+    "HTTPS_PROXY",
     // Windows programs cannot start without this one. Only tests run there.
     "SystemRoot",
     "TMPDIR",

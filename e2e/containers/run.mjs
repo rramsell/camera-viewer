@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import https from 'node:https';
-import { connect } from 'node:net';
+import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -78,7 +78,7 @@ async function noVideo() {
   const script = `ls -R /a /b | wc -l; LC_ALL=C grep -rlaP '${marks}' /a /b || echo none`;
   const found = await docker(['run', '--rm', '--network', 'none', '--entrypoint', 'sh', '-v', 'cv-test_data:/a:ro', '-v', 'cv-test_proton:/b:ro', 'cv-test-dvr', '-c', script]);
   assert.match(found, /^\d+\nnone\n$/, 'video on a volume');
-  assert.equal(await docker(['exec', 'cv-test-uploader', 'ls', '-A', '/spool']), '', 'the spool is empty');
+  for (const name of ['cv-test-uploader', 'cv-test-viewer']) assert.equal(await docker(['exec', name, 'ls', '-A', '/spool']), '', 'the spool is empty');
 }
 
 async function clear() {
@@ -88,8 +88,7 @@ async function clear() {
 async function main() {
   await clear();
   await step('build the images', async () => {
-    await docker(['build', '--quiet', '--target', 'viewer', '-t', 'cv-test-viewer', '.']);
-    await docker(['build', '--quiet', '--target', 'uploader', '-t', 'cv-test-uploader', '.']);
+    for (const target of ['viewer', 'uploader', 'proxy']) await docker(['build', '--quiet', '--target', target, '-t', `cv-test-${target}`, '.']);
     const fakes = ['build', '--quiet', '-f', `${here}/Dockerfile`, '--build-arg', 'UPLOADER=cv-test-uploader'];
     await docker([...fakes, '--target', 'dvr', '-t', 'cv-test-dvr', '.']);
     await docker([...fakes, '--target', 'uploader', '-t', 'cv-test-uploader-fake', '.']);
@@ -115,7 +114,7 @@ async function main() {
   });
 
   await step('start', async () => {
-    await compose('up', '-d', '--no-build', 'dvr', 'viewer', 'uploader');
+    await compose('up', '-d', '--no-build', 'dvr', 'viewer', 'uploader', 'proxy');
     await findPort();
     const r = await ask('POST', '/login', `password=${password}&remember=on`, 'application/x-www-form-urlencoded');
     assert.equal(r.status, 303);
@@ -151,7 +150,6 @@ async function main() {
     await reaches(id, 'uploading');
     await docker(['kill', 'cv-test-viewer']);
     await until('the spool is empty', async () => await docker(['exec', 'cv-test-uploader', 'ls', '-A', '/spool']) === '');
-    await noVideo();
     await docker(['start', 'cv-test-viewer']);
     await findPort();
     await reaches(id, 'saved');
@@ -160,15 +158,24 @@ async function main() {
     await noVideo();
   });
 
-  await step('each container has only its own secrets', async () => {
-    const [viewer, uploader] = JSON.parse(await docker(['inspect', 'cv-test-viewer', 'cv-test-uploader']));
+  await step('each container has only its own secrets, and nothing it holds can get to a disk', async () => {
+    const all = ['cv-test-viewer', 'cv-test-uploader', 'cv-test-proxy'];
+    const [viewer, uploader, proxy] = JSON.parse(await docker(['inspect', ...all]));
     const text = JSON.stringify(uploader);
     for (const secret of [password, 'invented-password', 'DVR_', 'UI_PASSWORD']) assert.ok(!text.includes(secret), 'in the uploader');
     assert.ok(!viewer.Mounts.some(m => m.Name === 'cv-test_proton'), 'the viewer has no session');
     assert.ok(!uploader.Mounts.some(m => m.Name === 'cv-test_data'));
-    const { HostConfig: h, Config: c } = uploader;
-    assert.deepEqual([h.ReadonlyRootfs, h.CapDrop, h.Memory === h.MemorySwap && h.Memory > 0, c.User], [true, ['ALL'], true, '10001:10001']);
-    for (const name of ['cv-test-viewer', 'cv-test-uploader']) assert.equal((await docker(['diff', name])).replace(/^(C \/(run|dev|session|spool|tmp|data|usr|usr\/sbin)?|A \/usr\/sbin\/docker-init)\n/gm, ''), '', 'the image is unchanged');
+    for (const secret of [token, password, 'invented-password']) assert.ok(!JSON.stringify(proxy).includes(secret), 'in the proxy');
+    assert.deepEqual(proxy.Mounts, [], 'the proxy keeps nothing');
+    for (const { Name, HostConfig: h, Config: c } of [viewer, uploader, proxy]) {
+      assert.deepEqual([h.ReadonlyRootfs, h.CapDrop, h.SecurityOpt, c.User], [true, ['ALL'], ['no-new-privileges:true'], '10001:10001'], Name);
+      assert.ok(h.Memory > 0 && h.Memory === h.MemorySwap, `${Name} is never swapped to disk`);
+      assert.deepEqual(h.Ulimits, [{ Name: 'core', Hard: 1, Soft: 1 }], `${Name} leaves no crash dump`);
+    }
+    // What the programs in them really got, and what `just proton-login` gets.
+    for (const name of all) for (const pid of [1, 'self']) assert.match(await docker(['exec', name, 'cat', `/proc/${pid}/limits`]), /^Max core file size +1 +1 +bytes/m);
+    for (const name of ['cv-test-viewer', 'cv-test-uploader']) assert.match(await docker(['exec', name, 'grep', ' /spool ', '/proc/mounts']), /^tmpfs \/spool tmpfs /);
+    for (const name of all) assert.equal((await docker(['diff', name])).replace(/^(C \/(run|dev|session|spool|tmp|data|usr|usr\/sbin)?|A \/usr\/sbin\/docker-init)\n/gm, ''), '', 'the image is unchanged');
   });
 
   await step('no secret is in any log', async () => {
@@ -192,6 +199,51 @@ async function main() {
     for (const host of ['uploader', ...addresses]) assert.equal((await get('cv-test_default', host)).trim(), 'unreachable');
     assert.match(await get('cv-test_uploads', 'uploader'), /401 Unauthorized/);
   });
+
+  await step('the uploader gets out only through the proxy, and only to Proton', async () => {
+    const [{ NetworkSettings: { Networks: nets } }, { NetworkSettings: { Networks: dvrNets } }] = JSON.parse(await docker(['inspect', 'cv-test-proxy', 'cv-test-dvr-1']));
+    const dvr = Object.values(dvrNets)[0].IPAddress;
+    /** What comes back from an address, or `unreachable`. */
+    const reach = (where, host, port, say) => docker([...where, 'bash', '-c',
+      `timeout 4 bash -c 'exec 3<>/dev/tcp/${host}/${port}; printf "${say}" >&3; head -1 <&3' 2>/dev/null || echo unreachable`]).then(t => t.trim());
+    /** Whether a connection opens at all, for what does not speak first. */
+    const opens = (where, host, port) => docker([...where, 'bash', '-c', `timeout 4 bash -c 'exec 3<>/dev/tcp/${host}/${port}' 2>/dev/null && echo open || echo closed`]).then(t => t.trim());
+    const uploader = ['exec', 'cv-test-uploader'], viewer = ['exec', 'cv-test-viewer'], ordinary = ['exec', 'cv-test-dvr-1'];
+    const ask = target => reach(uploader, 'proxy', 3128, `CONNECT ${target} HTTP/1.1\\r\\n\\r\\n`);
+
+    // A program that listens on this computer: on Docker Desktop only on its loopback
+    // address, elsewhere on the address that containers know it by.
+    const desktop = process.platform !== 'linux';
+    const pc = desktop ? 'host.docker.internal' : (await docker(['network', 'inspect', 'cv-test_default', '-f', '{{(index .IPAM.Config 0).Gateway}}'])).trim();
+    const listener = createServer(socket => { socket.on('error', () => {}); socket.end('secret of the PC\n'); });
+    await new Promise(resolve => listener.listen(0, desktop ? '127.0.0.1' : pc, resolve));
+    const { port } = listener.address();
+    try {
+      assert.equal(await reach(ordinary, pc, port, ''), 'secret of the PC', 'an ordinary network does lead there, so this tests something');
+      assert.equal(await opens(uploader, pc, port), 'closed');
+      const gateways = [...Object.values(nets).map(n => n.Gateway).filter(Boolean), '192.168.65.254'];
+      for (const host of gateways) assert.equal(await opens(uploader, host, port), 'closed', host);
+      for (const host of [pc, '127.0.0.1', ...gateways]) assert.match(await ask(`${host}:${port}`), /^HTTP\/1\.1 403 /);
+      assert.match(await ask(`${pc}:443`), /^HTTP\/1\.1 403 /);
+    } finally { listener.close(); }
+
+    // Another private network, and the internet.
+    assert.deepEqual([await opens(ordinary, dvr, 9000), await opens(ordinary, 'example.com', 443)], ['open', 'open'], 'an ordinary network leads there too');
+    assert.equal(await opens(uploader, dvr, 9000), 'closed');
+    assert.match(await ask(`${dvr}:9000`), /403/);
+    for (const host of ['example.com', '1.1.1.1', 'drive-api.proton.me']) assert.equal(await opens(uploader, host, 443), 'closed', host);
+    assert.match(await ask('example.com:443'), /^HTTP\/1\.1 403 /);
+    assert.match(await ask('drive-api.proton.me:443'), /^HTTP\/1\.1 200 /);
+    const logs = await docker(['logs', 'cv-test-proxy']);
+    assert.match(logs, /^proxy: refused example\.com:443$/m);
+    assert.match(logs, /^proxy: used drive-api\.proton\.me:443$/m);
+
+    // Nobody else can use it.
+    for (const host of ['proxy', ...Object.values(nets).map(n => n.IPAddress)]) assert.equal(await opens(viewer, host, 3128), 'closed', `the viewer reaches ${host}`);
+    assert.equal(await opens(uploader, 'proxy', 3128), 'open');
+    const [{ HostConfig: { PortBindings }, NetworkSettings: { Ports } }] = JSON.parse(await docker(['inspect', 'cv-test-proxy']));
+    assert.deepEqual([PortBindings, Object.values(Ports).filter(Boolean)], [{}, []], 'no port is published');
+  });
 }
 
 let failed = false;
@@ -203,7 +255,7 @@ try {
   console.log((await compose('logs', '--tail', '40').catch(() => '')).replaceAll(token, '[token]'));
 }
 await clear();
-await docker(['rmi', 'cv-test-uploader-fake', 'cv-test-uploader', 'cv-test-viewer', 'cv-test-dvr'], { fails: true });
+await docker(['rmi', 'cv-test-uploader-fake', 'cv-test-uploader', 'cv-test-viewer', 'cv-test-proxy', 'cv-test-dvr'], { fails: true });
 rmSync(temp, { recursive: true });
 console.log(failed ? 'FAILED' : 'all passed');
 process.exitCode = failed ? 1 : 0;

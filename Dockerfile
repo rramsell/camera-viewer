@@ -82,7 +82,6 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates gnupg pass \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=proton /usr/local/bin/proton-drive /usr/local/bin/proton-drive
-COPY --from=ffmpeg /usr/local/bin/ffmpeg /usr/local/bin/ffmpeg
 COPY --from=build /usr/local/bin/camera-viewer /usr/local/bin/camera-viewer
 ENV HOME=/session \
     GNUPGHOME=/session/gnupg \
@@ -96,14 +95,20 @@ VOLUME /session
 USER 10001:10001
 ENTRYPOINT ["camera-viewer", "uploader"]
 
+# The uploader's only way out, to Proton and nowhere else.
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS proxy
+COPY --from=build /usr/local/bin/camera-viewer /usr/local/bin/camera-viewer
+USER 10001:10001
+ENTRYPOINT ["camera-viewer", "proxy"]
+
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS viewer
 COPY --from=ffmpeg /usr/local/bin/ffmpeg /usr/local/bin/ffmpeg
 COPY --from=build /usr/local/bin/camera-viewer /usr/local/bin/camera-viewer
 
-ENV PORT=47654 DATA_DIR=/data
+ENV PORT=47654 DATA_DIR=/data SPOOL_DIR=/spool
 EXPOSE 47654
 # A new volume takes its owner from this directory.
-RUN install -d -o 10001 -g 10001 -m 700 /data
+RUN install -d -o 10001 -g 10001 -m 700 /data /spool
 VOLUME /data
 USER 10001:10001
 ENTRYPOINT ["camera-viewer"]

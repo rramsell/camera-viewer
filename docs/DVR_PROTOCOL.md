@@ -123,15 +123,20 @@ One TCP connection per playback; the main connection must stay logged in meanwhi
 4. Read data packets until the end marker.
 
 **Data packets** are not scrambled. A 12-byte header: u8 b0, u8 flags, u16 count,
-u32 frame size, u16 index, u16 payload length; then `b0 & 0xFC` extension bytes to
+u32 frame number, u16 index, u16 payload length; then `b0 & 0xFC` extension bytes to
 discard; then the payload.
 
 - `(b0 & 3) == 2` with count 0: an interleaved 16-byte control message. Discard 4 more bytes.
 - count 0 with flags `0x02`: end of the recording.
 - count 0 otherwise: ignore.
 - Else: fragment `index` of `count` of one frame. Join fragments in index order. Ignore
-  `index >= count`. Start afresh when size or count changes, or index 0 repeats.
+  `index >= count`. Start afresh when frame number or count changes, or index 0 repeats.
   Bound the buffered total to 16 MiB whatever the headers claim.
+
+The u32 at 4 goes up by one with each frame. It was first taken for a size, and says nothing
+about one. In 3,085 frames of three cameras (`live_fragments`) every fragment but the last
+of a frame had 1400 bytes, and the largest frame had 272. So more than 11,984 cannot belong
+to a frame of 16 MiB and are refused.
 
 If nothing arrives for 2 s, send the data request again; give up after 4 in a row.
 

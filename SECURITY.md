@@ -20,14 +20,41 @@ only the latest version is supported.
 - RTSP between the viewer and the DVR is not encrypted. Neither is the DVR's port 9000,
   used for recordings: it sends the DVR password in a form anyone on that network can
   read.
+- The viewer's container has to reach the DVR, so it is on an ordinary Docker network. From
+  there it can reach everything else on the home network too, and this computer, with Docker
+  Desktop even programs that listen only on the computer's own loopback address. The
+  uploader and its proxy are kept from that; the viewer is not.
+- When a program in a container crashes, WSL can write a copy of its memory to the Windows disk
+  (`%LOCALAPPDATA%\Temp\wsl-crashes`), with the video and secrets in it. `compose.yaml` stops
+  that with a core limit of 1; 0 was tried and does not. No setting on the computer is needed.
+  Containers started in another way do not have the limit.
 
 ## Signed-in devices
 
-- A trusted device stays signed in, so whoever holds it unlocked can watch, play and save.
-  Removing devices and renaming cameras need the web password again after 10 minutes, so
-  a phone that was found cannot lock the others out. Signing itself out never does.
+A trusted device stays signed in. Whoever holds it unlocked can do this without the password:
+
+- watch every camera, and see its still pictures;
+- list and play every recording on the DVR, two at a time;
+- save any of them to Proton Drive, with up to 40 waiting that were asked for on that device,
+  and try again, send again or cancel any save, also those of other devices;
+- restart a camera's stream, which interrupts everyone watching it for a moment;
+- see all of Admin: camera names, technical details, saves, and the labels and times of the
+  signed-in devices;
+- add lines to the viewer's log;
+- try passwords, ten at once and then two a minute;
+- sign itself out.
+
+Removing devices and renaming cameras need the web password, which is good for 10 minutes, so a
+phone that was unlocked just after signing in can do those as well. Nothing in the pages can
+change other settings, show a password, or delete anything from the DVR or Proton Drive.
+
 - For a lost phone, see [the README](README.md#if-a-phone-is-lost).
-- Wrong passwords count towards one limit, at sign-in and in Admin.
+- Wrong passwords at the sign-in page count towards one limit for everybody, since all of
+  them seem to come from the same address. So **someone on your tailnet can keep new devices
+  from signing in** for as long as they go on guessing. Devices that are signed in have a
+  limit of their own each, and can still enter the password and remove others.
+- If signing out or removing a device cannot be written to the disk, the page says so: it is
+  signed out now, but may be signed in again after a restart.
 
 ## The Proton session
 
@@ -48,7 +75,16 @@ not only the folder for recordings. Proton offers no narrower one.
 - If you suspect that happened, end the session in your Proton account's list of sessions,
   which works from anywhere, then run `just proton-logout`.
 - Proton's tool is downloaded at a pinned version, and the build stops if its SHA-512
-  differs. It is closed off from everything but the internet and the viewer.
+  differs.
+- It has no way to the internet, the home network or this computer but through a small proxy
+  in a container of its own, which knows no secrets. That connects only to port 443 of
+  `drive-api.proton.me` and of Proton's storage hosts (`*-storage.proton.me`), and only at
+  public addresses. It logs the hosts it was asked for, once each. What passes through is
+  encrypted between the tool and Proton.
+- ffmpeg, which reads whatever the DVR sends, runs in the viewer and not in the uploader. The
+  uploader gets finished files and does not look into them. A DVR that could take over ffmpeg
+  would get what the viewer has, the DVR's and the web password and the uploader's token, but not
+  the Proton session.
 - Besides the session, the tool keeps a cache and a log in the same volume: encrypted entries
   and Proton's own numbers for files and folders, times and rough sizes. In a real upload,
   no video, file name, e-mail address, sign-in link or readable session was found there.

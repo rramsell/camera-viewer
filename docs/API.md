@@ -107,7 +107,7 @@ that can fail with `busy`. A page that takes no data for 10 s although it has cr
       "start": "2026-12-10T08:00:00", "end": "2026-12-10T08:01:00",
       "state": "retrying", "error": "network", "retry_in": 42,
       "needs_attention": false, "created": 1781000000, "updated": 1781000060,
-      "files": []
+      "files": [], "missing": 0
     }
   ]
 }
@@ -120,9 +120,12 @@ that can fail with `busy`. A page that takes no data for 10 s although it has cr
 - `retry_in` is in seconds, or `null` if it is not waiting for a time. `needs_attention`
   means that it has not worked for a day.
 - `files` are the names of the parts that Proton lists so far.
+- `missing` is how many seconds of video the DVR does not have, and so neither do the files.
+  Above 0, a `saved` job is to be shown as saved with gaps. If more than half is missing,
+  it is not saved but retried, as `short`.
 - `error`: `login_refused`, `dvr_unreachable`, `dvr_lost`, `dvr_failed`, `dvr_busy`,
-  `growing` (still being recorded), `short` (the DVR sent less than asked for), `gone` (the
-  DVR no longer has it), `uploader` (it isn't answering), `busy`, `processing`, `signed_out`,
+  `growing` (still being recorded), `short` (the DVR sent less than asked for), `too_much` (it
+  sent far more than there can be, so this has `failed`), `gone` (the DVR no longer has it), `uploader` (it isn't answering), `busy`, `processing`, `signed_out`,
   `full`, `rate_limited`, `network`, `timeout`, `mismatch` (listed at the wrong size) or
   `unknown`. On a cancelled save, `unknown` means that it may still have reached Proton.
 
@@ -132,13 +135,24 @@ JSON: `{"camera": 1, "start": TIME, "end": TIME}`, at most 15 minutes and within
 recording that the DVR lists. Answers with the job as above. Asking for the same range
 again gives the same job, or revives it if it failed or was cancelled.
 
-Refused with `{"error": CODE}`: 400 `bad_request`, 409 `not_listed`, 429 `queue_full` (100 are
-unfinished), 503 `not_set_up`, or 502 with one of the DVR's codes from the first table.
+Refused with `{"error": CODE}`: 400 `bad_request`, 409 `not_listed`, 409 `already_waiting` (it lies
+within a longer one that is not finished), 429 `queue_full` (100 are unfinished, or 40 that
+were asked for on this device), 503 `not_set_up`, or 502 with one of the DVR's codes from the
+first table. 500 `not_saved` is explained below.
 
 ## `POST /api/saves/{id}/retry` and `POST /api/saves/{id}/cancel`
 
 Tries again at once, or gives up. Both answer with the job. Cancelling deletes nothing
-from Proton Drive.
+from Proton Drive. Retrying one that is `saved` sends all of it again under the same name: a
+file that is still in Proton Drive is left as it is, and one that is gone comes back.
+Retrying a finished one can be refused like a new one.
+
+## Changes that could not be written to disk
+
+Removing devices, renaming, and the three requests about saves above wait until the change is on
+disk. If that fails they answer 500 with `{"error": "not_saved"}`. **The change was made all
+the same**, but may be undone when the viewer starts again, so load the state anew and say so.
+`POST /logout` leads to `/login?unsaved` in that case.
 
 ## `GET /api/devices`
 
@@ -157,7 +171,8 @@ Removing a device and renaming a camera are refused with 403 and
 last 10 minutes. Signing in counts. Signing this device out never needs it.
 
 `POST /api/password` with `{"password": "..."}` answers 204, or 403 `wrong_password`, or 429
-`wait`. It shares its limit with the sign-in page.
+`wait`. Each device has its own limit, of ten wrong ones and then two a minute, and that of the
+sign-in page does not count here.
 
 ## `GET /api/health`
 

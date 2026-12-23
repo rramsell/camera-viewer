@@ -17,6 +17,7 @@ mod limit;
 mod mp4;
 mod pages;
 mod problem;
+mod proxy;
 mod recordings;
 mod replay;
 mod saves;
@@ -147,6 +148,7 @@ async fn main() {
     let done = match std::env::args().nth(1).as_deref() {
         Some("setup") => Some(setup::run().map_err(|e| format!("setup failed: {e}"))),
         Some("uploader") => Some(uploader::run().await),
+        Some("proxy") => Some(proxy::run().await),
         _ => None,
     };
     if let Some(result) = done {

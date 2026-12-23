@@ -21,7 +21,7 @@ port 9000, and can save them to Proton Drive. The pages use a small [API](docs/A
 
 ```sh
 just setup   # asks for the DVR login, camera names and a web password; writes .env
-just up      # builds and starts the viewer and the uploader
+just up      # builds and starts the viewer, the uploader and its proxy
 ```
 
 Open `https://localhost:47654` and sign in. Browsers show a certificate warning
@@ -32,7 +32,7 @@ Without `just`:
 
 ```sh
 docker compose build viewer && docker compose run --rm setup
-docker compose up --build -d viewer uploader
+docker compose up --build -d viewer uploader proxy
 ```
 
 You need the DVR's address on your network and a login for it. `just setup` asks for each
@@ -52,8 +52,8 @@ choose **Add to Home screen**.
 | Command        | Description                                              |
 |----------------|----------------------------------------------------------|
 | `just setup`   | Create or update `.env` interactively                    |
-| `just up`      | Build and start the viewer and the uploader              |
-| `just down`    | Stop both                                                |
+| `just up`      | Build and start the viewer, the uploader and its proxy   |
+| `just down`    | Stop them                                                |
 | `just restart` | Restart without rebuilding (picks up `.env` changes)     |
 | `just logs`    | Follow the logs                                          |
 | `just status`  | Show container status                                    |
@@ -94,7 +94,11 @@ the camera. Long ones are sent in parts of about 250 MB.
   recordings to make room. Saved means that Proton lists the file at its full size.
 - Failed saves are tried again by themselves for as long as the DVR has the recording.
   **Admin** lists them, with Retry and Cancel.
-- Video passes through the uploader's memory only and is never written to this machine's disk.
+- **Saved, with gaps** means that the DVR itself has no video for part of the time, and says how
+  much is missing. If that is most of it, the save goes on trying instead.
+- **Save again** in Admin sends a finished save once more under the same name. If the file is
+  still in Proton Drive, it stays as it is.
+- Video passes through memory only and is never written to this machine's disk.
 - Nothing in Proton Drive is ever deleted, moved or shared by this program.
 
 ## Admin
@@ -131,17 +135,21 @@ This keeps the volumes, so nothing has to be set up again. Never add `-v` to
 the signed-in devices. To return to the newest version: `git checkout main`, then `just up`.
 
 A version from before saving to Proton Drive has no uploader. Saves then wait until you
-are back on a newer one.
+are back on a newer one. `just down` comes first because only the newer version knows all the
+containers it started.
 
 ## If a phone is lost
 
-1. On another device, open **Admin**, find the phone under **Signed-in devices** and choose
-   **Remove**. It is signed out at once, also while it is watching.
-2. Remove it from your tailnet in the Tailscale admin console, so that it can't reach the
-   viewer at all.
+1. Remove it from your tailnet in the Tailscale admin console. It can't reach the viewer any
+   more, whatever else happens.
+2. On another device that is signed in, open **Admin**, find the phone under **Signed-in
+   devices** and choose **Remove**. It is signed out at once, also while it is watching.
 3. If someone may know the web password, or you have no other device at hand, run `just setup`
    on the computer that runs the viewer, enter a new one, then `just restart`. That signs
    every device out.
+
+Someone on your tailnet who keeps guessing the password can stop **new** devices from signing
+in, though not those that are signed in already. That is why Tailscale comes first.
 
 The phone holds no DVR password, no Proton session and no recordings, unless you saved a
 picture on it.
@@ -170,7 +178,8 @@ Ticking **Trust this device** keeps that browser signed in, including across
 restarts. Signed-in devices are listed and can be removed under **Admin**.
 Other sign-ins end when the browser closes, or after 12 hours. Changing the
 web password signs every device out. After ten wrong passwords in a row, new
-sign-ins are limited to two attempts a minute; signed-in devices are unaffected.
+sign-ins are limited to two attempts a minute, for everyone together; signed-in devices are
+unaffected.
 
 ## Project layout
 
@@ -191,8 +200,10 @@ src/
   recordings.rs which days have recordings, and the list of them
   replay.rs     WebSocket playback of one recording
   source.rs     one stretch of recorded video from the DVR
-  saves/        the queue of recordings to save, and the fetching of them
-  uploader/     the second container: makes the files and runs Proton's tool
+  saves/        the queue of recordings to save, and the making of the files
+  spool.rs      the folder in memory for them
+  uploader/     the second container: runs Proton's tool
+  proxy.rs      the third container: the uploader's only way out
   problem.rs    what can go wrong with a save
   mp4.rs        splits fragmented MP4 and finds keyframes
   snapshot.rs   cached still images for the camera picker
