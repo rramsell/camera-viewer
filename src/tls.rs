@@ -1,9 +1,13 @@
 //! The self-signed certificate, and the limits on connections that use it.
 
+use std::collections::HashMap;
+use std::future::Future;
 use std::io;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -12,7 +16,7 @@ use axum_server::tls_rustls::RustlsConfig;
 use time::OffsetDateTime;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::oneshot;
 
 use crate::files::write_private;
 
@@ -78,15 +82,107 @@ fn ensure_cert(dir: &str, hosts: &[String], now: OffsetDateTime) -> io::Result<(
     Ok((cert, key))
 }
 
-/// Accepts at most `MAX_CONNECTIONS` at a time; further ones are closed at once.
-#[derive(Clone)]
-pub struct Limited(Arc<Semaphore>);
+/// The open connections, by the address of the other end, and which of them were last used
+/// by someone who is signed in. When there are too many, the oldest of the others makes
+/// room for a new one, so that strangers can never keep out those who are signed in.
+///
+/// Tailscale Serve sends requests of several people over one connection, but never two at
+/// once, so what counts is who sent the last one.
+pub struct Connections {
+    most: usize,
+    open: Mutex<HashMap<SocketAddr, Open>>,
+    count: AtomicU64,
+}
 
-impl Limited {
-    pub fn new() -> Self {
-        Limited(Arc::new(Semaphore::new(MAX_CONNECTIONS)))
+struct Open {
+    number: u64,
+    signed_in: bool,
+    /// Closes the connection when it is dropped.
+    _close: oneshot::Sender<()>,
+}
+
+impl Default for Connections {
+    fn default() -> Self {
+        Connections::new(MAX_CONNECTIONS)
     }
 }
+
+impl Connections {
+    fn new(most: usize) -> Self {
+        Connections {
+            most,
+            open: Mutex::default(),
+            count: AtomicU64::new(0),
+        }
+    }
+
+    /// Notes who uses a connection now.
+    pub fn used(&self, from: SocketAddr, signed_in: bool) {
+        if let Some(open) = self.open.lock().unwrap().get_mut(&from) {
+            open.signed_in = signed_in;
+        }
+    }
+
+    /// A place for a new connection, or `None` if those signed in have all of them.
+    fn enter(self: &Arc<Self>, from: SocketAddr) -> Option<Place> {
+        let mut open = self.open.lock().unwrap();
+        if open.len() >= self.most {
+            let strangers = open.iter().filter(|(_, o)| !o.signed_in);
+            let oldest = *strangers.min_by_key(|(_, o)| o.number)?.0;
+            open.remove(&oldest);
+        }
+        let number = self.count.fetch_add(1, Ordering::Relaxed);
+        let (close, closed) = oneshot::channel();
+        let entry = Open {
+            number,
+            signed_in: false,
+            _close: close,
+        };
+        open.insert(from, entry);
+        Some(Place {
+            connections: self.clone(),
+            from,
+            number,
+            closed,
+        })
+    }
+}
+
+/// Held by a connection until it closes.
+struct Place {
+    connections: Arc<Connections>,
+    from: SocketAddr,
+    number: u64,
+    closed: oneshot::Receiver<()>,
+}
+
+impl Place {
+    /// Fails once the place was given to someone else.
+    fn check(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
+        // Finished only when the sender is gone.
+        if !self.closed.is_terminated() && Pin::new(&mut self.closed).poll(cx).is_pending() {
+            return Ok(());
+        }
+        Err(io::ErrorKind::ConnectionAborted.into())
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut open = self.connections.open.lock().unwrap();
+        // The address may belong to a newer one by now.
+        if open
+            .get(&self.from)
+            .is_some_and(|o| o.number == self.number)
+        {
+            open.remove(&self.from);
+        }
+    }
+}
+
+/// Gives each connection a place, or closes it at once.
+#[derive(Clone)]
+pub struct Limited(pub Arc<Connections>);
 
 impl<S> Accept<TcpStream, S> for Limited {
     type Stream = Counted<TcpStream>;
@@ -94,23 +190,20 @@ impl<S> Accept<TcpStream, S> for Limited {
     type Future = std::future::Ready<io::Result<(Self::Stream, S)>>;
 
     fn accept(&self, stream: TcpStream, service: S) -> Self::Future {
-        std::future::ready(match self.0.clone().try_acquire_owned() {
-            Ok(permit) => stream.set_nodelay(true).map(|()| {
-                let counted = Counted {
-                    stream,
-                    _permit: permit,
-                };
-                (counted, service)
-            }),
-            Err(_) => Err(io::Error::other("too many connections")),
-        })
+        let accept = || {
+            stream.set_nodelay(true)?;
+            let place = self.0.enter(stream.peer_addr()?);
+            let place = place.ok_or_else(|| io::Error::other("too many connections"))?;
+            Ok((Counted { stream, place }, service))
+        };
+        std::future::ready(accept())
     }
 }
 
-/// A connection that holds its place in the limit until it closes.
+/// A connection that holds its place until it closes.
 pub struct Counted<T> {
     stream: T,
-    _permit: OwnedSemaphorePermit,
+    place: Place,
 }
 
 impl<T: AsyncRead + Unpin> AsyncRead for Counted<T> {
@@ -119,6 +212,7 @@ impl<T: AsyncRead + Unpin> AsyncRead for Counted<T> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
+        self.place.check(cx)?;
         Pin::new(&mut self.stream).poll_read(cx, buf)
     }
 }
@@ -129,6 +223,7 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Counted<T> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
+        self.place.check(cx)?;
         Pin::new(&mut self.stream).poll_write(cx, buf)
     }
 
@@ -144,6 +239,7 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Counted<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
     fn certificate_is_reused_until_hosts_change_or_expiry_nears() {
@@ -168,5 +264,63 @@ mod tests {
         assert_ne!(first, renewed);
         assert_ne!(renewed, pem(&["localhost", "127.0.0.1"], now));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A listener with two places, and a way to connect to it: the client's end and the
+    /// server's, if it was let in.
+    async fn two_places() -> (
+        Arc<Connections>,
+        impl AsyncFn() -> (TcpStream, Option<Kept>),
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let connections = Arc::new(Connections::new(2));
+        let limited = Limited(connections.clone());
+        let connect = async move || {
+            let client = TcpStream::connect(address).await.unwrap();
+            let (server, _) = listener.accept().await.unwrap();
+            let kept = limited.accept(server, ()).await;
+            (client, kept.ok().map(|(counted, ())| counted))
+        };
+        (connections, connect)
+    }
+    type Kept = Counted<TcpStream>;
+
+    #[tokio::test]
+    async fn connections_past_the_limit_are_closed_until_one_ends() {
+        let (connections, connect) = two_places().await;
+        let (one, first) = connect().await;
+        let (two, second) = connect().await;
+        for client in [&one, &two] {
+            connections.used(client.local_addr().unwrap(), true);
+        }
+        assert!(connect().await.1.is_none());
+        drop(first);
+        assert!(connect().await.1.is_some());
+        drop(second);
+        assert!(connections.open.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_oldest_stranger_makes_room() {
+        let (connections, connect) = two_places().await;
+        let (known, mut kept) = connect().await;
+        connections.used(known.local_addr().unwrap(), true);
+        let mut held = connect().await;
+        // Waiting to read, as a server is that waits for a request.
+        let waiting = tokio::spawn(async move { held.1.as_mut().unwrap().read_u8().await });
+        tokio::task::yield_now().await;
+        for _ in 0..5 {
+            assert!(connect().await.1.is_some());
+        }
+        let ended = tokio::time::timeout(Duration::from_secs(5), waiting).await;
+        let error = ended.expect("closed at once").unwrap().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
+        assert!(kept.as_mut().unwrap().write_all(b"video").await.is_ok());
+
+        // Whoever used it last counts.
+        connections.used(known.local_addr().unwrap(), false);
+        let (_a, _b) = (connect().await, connect().await);
+        assert!(kept.as_mut().unwrap().write_all(b"video").await.is_err());
     }
 }

@@ -1,24 +1,26 @@
+use std::net::SocketAddr;
 use std::time::Duration;
 
-use axum::extract::{Request, State};
+use axum::body::{to_bytes, Body};
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::uri::Authority;
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use axum::Form;
+use axum::{Form, Json};
 use ring::hmac;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use crate::devices::{self, Device};
-use crate::limit::Limiter;
-use crate::pages::json_str;
+use crate::pages;
 use crate::AppState;
 
 /// Browsers accept the `__Host-` prefix only from this exact host over HTTPS, so
 /// another machine in the tailnet cannot plant a cookie with this name.
 const COOKIE: &str = "__Host-session";
 const LOGIN_HTML: &str = include_str!("../web/login.html");
-const DEVICES_HTML: &str = include_str!("../web/devices.html");
 
 fn new_token() -> String {
     let mut bytes = [0u8; 32];
@@ -44,6 +46,11 @@ pub fn current_device(state: &AppState, headers: &HeaderMap) -> Option<(String, 
     Some((token, device))
 }
 
+/// What to call the device that sent a request, when remembering what it asked for.
+pub fn device_id(headers: &HeaderMap) -> String {
+    cookie_token(headers).map_or(String::new(), |token| devices::id_of(&token))
+}
+
 pub fn is_authed(state: &AppState, headers: &HeaderMap) -> bool {
     current_device(state, headers).is_some()
 }
@@ -62,17 +69,11 @@ pub fn session_cookie(token: &str, trusted: bool) -> HeaderValue {
 }
 
 /// Compares in constant time, whatever the lengths, by comparing MACs under a one-off key.
-fn password_matches(given: &str, expected: &str) -> bool {
+pub fn same_secret(given: &str, expected: &str) -> bool {
     let key = hmac::Key::generate(hmac::HMAC_SHA256, &ring::rand::SystemRandom::new())
         .expect("the operating system's random number generator is available");
     let tag = hmac::sign(&key, expected.as_bytes());
     hmac::verify(&key, given.as_bytes(), tag.as_ref()).is_ok()
-}
-
-/// Ten wrong passwords at once, then two a minute, across all clients together.
-/// Devices already signed in are not affected when it runs out.
-pub fn sign_in_limiter() -> Limiter {
-    Limiter::new(10, Duration::from_secs(30))
 }
 
 /// Whether the request's `Origin` is this site. Browsers send it on every POST
@@ -99,8 +100,55 @@ pub async fn same_origin(req: Request, next: Next) -> Response {
     next.run(req).await
 }
 
+/// Notes whether a connection is used by someone who is signed in, and closes it after the
+/// answer if not, so that strangers hold none. Behind Tailscale Serve that is safe: it is
+/// told, and opens another one for the next request, whoever sends that.
+pub async fn make_way(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    let signed_in = is_authed(&state, req.headers());
+    if let Some(ConnectInfo(from)) = req.extensions().get::<ConnectInfo<SocketAddr>>() {
+        state.connections.used(*from, signed_in);
+    }
+    let mut resp = next.run(req).await;
+    if !signed_in {
+        resp.headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    }
+    resp
+}
+
+/// How long someone who is not signed in may take to send a form. It is one packet, and
+/// this is enough for a phone with a poor connection to send it four times.
+const STRANGERS_BODY: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 8_000 });
+
+/// Reads what someone who is not signed in sends before anything else looks at it, so
+/// that a body that trickles in cannot hold a connection for long.
+pub async fn hurry_strangers(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    if matches!(*req.method(), Method::GET | Method::HEAD) || is_authed(&state, req.headers()) {
+        return next.run(req).await;
+    }
+    let (parts, body) = req.into_parts();
+    match tokio::time::timeout(STRANGERS_BODY, to_bytes(body, pages::MAX_BODY)).await {
+        Ok(Ok(body)) => next.run(Request::from_parts(parts, Body::from(body))).await,
+        Ok(Err(_)) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+    }
+}
+
+/// For the JSON API: a page's script needs a status, not a redirect to sign in, and
+/// nothing may keep a copy of the answers.
+pub async fn api(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    let mut resp = if is_authed(&state, req.headers()) {
+        next.run(req).await
+    } else {
+        StatusCode::UNAUTHORIZED.into_response()
+    };
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
 fn login_html(error: &str) -> String {
-    LOGIN_HTML.replace("{{error}}", error)
+    pages::with_version(LOGIN_HTML).replace("{{error}}", error)
 }
 
 #[derive(Deserialize)]
@@ -113,7 +161,7 @@ pub async fn login_page(State(state): State<AppState>, headers: HeaderMap) -> Re
     if is_authed(&state, &headers) {
         return Redirect::to("/").into_response();
     }
-    Html(login_html("")).into_response()
+    pages::page(&login_html(""))
 }
 
 pub async fn login_submit(
@@ -124,14 +172,14 @@ pub async fn login_submit(
     // Taken before checking, so guesses sent in parallel cannot slip past the limit.
     if !state.sign_ins.take() {
         let body = login_html(
-            "<p class=\"err\">Too many wrong passwords. Wait a minute, then try again.</p>",
+            "<p class=\"err\" role=\"alert\">Too many wrong passwords. Wait a minute, then try again.</p>",
         );
         let retry = [(header::RETRY_AFTER, "60")];
         return (StatusCode::TOO_MANY_REQUESTS, retry, Html(body)).into_response();
     }
-    if !password_matches(&form.password, &state.cfg.ui_password) {
+    if !same_secret(&form.password, &state.cfg.ui_password) {
         eprintln!("sign-in failed: wrong password");
-        let body = login_html("<p class=\"err\">That password isn’t right.</p>");
+        let body = login_html("<p class=\"err\" role=\"alert\">That password isn’t right.</p>");
         return (StatusCode::UNAUTHORIZED, Html(body)).into_response();
     }
     state.sign_ins.give_back();
@@ -153,10 +201,14 @@ pub async fn login_submit(
 }
 
 pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if let Some(token) = cookie_token(&headers) {
-        state.devices.remove_token(&token);
-    }
-    let mut resp = Redirect::to("/login").into_response();
+    let token = cookie_token(&headers);
+    let was_in = token.is_some_and(|token| state.devices.remove_token(&token));
+    let to = if was_in && !state.devices.saved().await {
+        "/login?unsaved"
+    } else {
+        "/login"
+    };
+    let mut resp = Redirect::to(to).into_response();
     resp.headers_mut().insert(
         header::SET_COOKIE,
         HeaderValue::from_static(
@@ -166,32 +218,80 @@ pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Respon
     resp
 }
 
-pub async fn devices_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let Some((token, _)) = current_device(&state, &headers) else {
-        return Redirect::to("/login").into_response();
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Proof {
+    password: String,
+}
+
+/// The answer when a change was made but could not be written to disk, so that it may be
+/// undone when the program starts again.
+pub fn not_saved() -> Response {
+    let error = Json(json!({ "error": "not_saved" }));
+    (StatusCode::INTERNAL_SERVER_ERROR, error).into_response()
+}
+
+/// Takes the web password again, for changes that `recently_proved` guards. Each device
+/// has its own limit: nobody who is guessing elsewhere can keep the owner from signing
+/// out a lost phone.
+pub async fn prove_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<Proof>, JsonRejection>,
+) -> Response {
+    let refuse = |status: StatusCode, error| (status, Json(json!({ "error": error })));
+    let Some((token, Json(proof))) = cookie_token(&headers).zip(body.ok()) else {
+        return refuse(StatusCode::BAD_REQUEST, "bad_request").into_response();
     };
-    let list = state
-        .devices
-        .list(Some(&token))
-        .into_iter()
-        .map(|(id, d, this_device)| {
-            format!(
-                r#"{{"id":{},"label":{},"created":{},"last":{},"trusted":{},"me":{}}}"#,
-                json_str(&id),
-                json_str(&d.label),
-                d.created,
-                d.last_seen,
-                d.trusted,
-                this_device
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    (
-        [(header::CACHE_CONTROL, "no-store")],
-        Html(DEVICES_HTML.replace("{{devices}}", &list)),
-    )
-        .into_response()
+    let Some(guesses) = state.devices.guesses(&token) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    if !guesses.take() {
+        return refuse(StatusCode::TOO_MANY_REQUESTS, "wait").into_response();
+    }
+    if !same_secret(&proof.password, &state.cfg.ui_password) {
+        eprintln!("password for a change: wrong");
+        return refuse(StatusCode::FORBIDDEN, "wrong_password").into_response();
+    }
+    guesses.give_back();
+    state.devices.prove(&token);
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// Lets a change go on only if the web password was entered on this device in the last
+/// ten minutes, so that a phone left lying around can't be used for it.
+pub fn recently_proved(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
+    if cookie_token(headers).is_some_and(|token| state.devices.proved(&token)) {
+        return Ok(());
+    }
+    let error = Json(json!({ "error": "password_needed" }));
+    Err((StatusCode::FORBIDDEN, error).into_response())
+}
+
+#[derive(Serialize)]
+struct DeviceReply {
+    id: String,
+    label: String,
+    /// Seconds since 1970.
+    created: u64,
+    last: u64,
+    trusted: bool,
+    me: bool,
+}
+
+/// The signed-in devices, for the Admin view.
+pub async fn devices_list(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let token = cookie_token(&headers);
+    let list = state.devices.list(token.as_deref()).into_iter();
+    let reply = |(id, d, me): (String, Device, bool)| DeviceReply {
+        id,
+        label: d.label,
+        created: d.created,
+        last: d.last_seen,
+        trusted: d.trusted,
+        me,
+    };
+    Json(list.map(reply).collect::<Vec<_>>()).into_response()
 }
 
 #[derive(Deserialize)]
@@ -208,12 +308,18 @@ pub async fn devices_remove(
     let Some((token, _)) = current_device(&state, &headers) else {
         return Redirect::to("/login").into_response();
     };
+    if let Err(refusal) = recently_proved(&state, &headers) {
+        return refusal;
+    }
     if form.others.is_some() {
         state.devices.remove_others(&token);
     } else if let Some(id) = form.id {
         state.devices.remove_id(&id);
     }
-    Redirect::to("/devices").into_response()
+    if !state.devices.saved().await {
+        return not_saved();
+    }
+    Redirect::to("/admin").into_response()
 }
 
 #[cfg(test)]
@@ -258,10 +364,10 @@ mod tests {
 
     #[test]
     fn password_comparison() {
-        assert!(password_matches("secret", "secret"));
-        assert!(!password_matches("secret", "secreT"));
-        assert!(!password_matches("secret", "secret!"));
-        assert!(!password_matches("", "secret"));
+        assert!(same_secret("secret", "secret"));
+        assert!(!same_secret("secret", "secreT"));
+        assert!(!same_secret("secret", "secret!"));
+        assert!(!same_secret("", "secret"));
     }
 
     #[test]

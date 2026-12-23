@@ -35,6 +35,8 @@ pub const MIN_PASSWORD_CHARS: usize = 12;
 
 pub struct Config {
     pub dvr_host: String,
+    /// For recordings. Live view always uses the RTSP port, 554.
+    pub dvr_port: u16,
     pub dvr_user: String,
     pub dvr_pass: String,
     pub cameras: Vec<u32>,
@@ -45,6 +47,12 @@ pub struct Config {
     pub port: u16,
     pub data_dir: String,
     pub tls_hosts: Vec<String>,
+    /// Host and port of the uploader, and the secret it shares with the viewer.
+    pub uploader: String,
+    pub uploader_token: String,
+    /// A folder in memory, for the file of a save. Without one nothing is saved, so that
+    /// no video ever ends up on a disk by accident.
+    pub spool: String,
 }
 
 impl Config {
@@ -76,6 +84,7 @@ impl Config {
         };
         Config {
             dvr_host: var("DVR_HOST", "192.168.1.100"),
+            dvr_port: var("DVR_PORT", "9000").parse().unwrap_or(9000),
             dvr_user: var("DVR_USER", "admin"),
             dvr_pass: var("DVR_PASS", ""),
             cameras: var("CAMERAS", "1,2,3")
@@ -89,6 +98,9 @@ impl Config {
             port: var("PORT", "47654").parse().unwrap_or(47654),
             data_dir: var("DATA_DIR", "/data"),
             tls_hosts: list(&var("TLS_HOSTS", "localhost,127.0.0.1")),
+            uploader: var("UPLOADER", "uploader:47655"),
+            uploader_token: var("UPLOADER_TOKEN", ""),
+            spool: var("SPOOL_DIR", ""),
         }
     }
 
@@ -133,6 +145,7 @@ mod tests {
     fn defaults() {
         let c = cfg(&[]);
         assert_eq!(c.dvr_host, "192.168.1.100");
+        assert_eq!(c.dvr_port, 9000);
         assert_eq!(c.dvr_user, "admin");
         assert_eq!(c.dvr_pass, "");
         assert_eq!(c.cameras, vec![1, 2, 3]);

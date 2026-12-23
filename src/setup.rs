@@ -3,11 +3,14 @@
 use std::fmt::Write as _;
 use std::io::{self, BufRead, Write};
 
+use ring::rand::{SecureRandom, SystemRandom};
+
 use crate::config::MIN_PASSWORD_CHARS;
+use crate::uploader::MIN_TOKEN;
 
 const DEFAULT_PATH: &str = ".env";
 
-const KEYS: [&str; 9] = [
+const KEYS: [&str; 10] = [
     "DVR_HOST",
     "DVR_USER",
     "DVR_PASS",
@@ -17,6 +20,7 @@ const KEYS: [&str; 9] = [
     "TLS_HOSTS",
     "STREAM",
     "CODEC",
+    "UPLOADER_TOKEN",
 ];
 
 pub fn run() -> io::Result<()> {
@@ -77,9 +81,30 @@ pub fn run() -> io::Result<()> {
         .join(",");
     values.insert("TLS_HOSTS".into(), hosts);
 
+    add_uploader_token(&mut values)?;
+
     write_env(&path, &values)?;
     println!();
     println!("Saved {path}. Start the viewer with `just up` (or `docker compose up -d --build`).");
+    println!("To save recordings to Proton Drive, then run `just proton-login`.");
+    Ok(())
+}
+
+/// The secret between the viewer and the uploader. Nobody has to know it, so it is made
+/// here, also for a file from before there was an uploader.
+fn add_uploader_token(values: &mut Values) -> io::Result<()> {
+    let old = values.get("UPLOADER_TOKEN");
+    if old.is_some_and(|t| t.len() >= MIN_TOKEN) {
+        return Ok(());
+    }
+    let mut bytes = [0u8; 32];
+    let filled = SystemRandom::new().fill(&mut bytes);
+    filled.map_err(|_| io::Error::other("no random numbers available"))?;
+    let token = bytes.iter().fold(String::new(), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    });
+    values.insert("UPLOADER_TOKEN".into(), token);
     Ok(())
 }
 
@@ -151,7 +176,7 @@ fn ask_secret(
     }
 }
 
-fn read_env(path: &str) -> Values {
+pub fn read_env(path: &str) -> Values {
     let Ok(text) = std::fs::read_to_string(path) else {
         return Values::new();
     };
@@ -274,6 +299,22 @@ mod tests {
         assert_eq!(keys, ["DVR_PASS", "CAMERAS", "UI_PASSWORD", "EXTRA"]);
         assert_eq!(read_env(path), values);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn an_old_file_gets_a_token_and_a_new_one_keeps_it() {
+        let mut values = Values::new();
+        values.insert("UI_PASSWORD".into(), "as it was".into());
+        add_uploader_token(&mut values).unwrap();
+        let token = values["UPLOADER_TOKEN"].clone();
+        assert_eq!(token.len(), 64);
+        assert_eq!(values["UI_PASSWORD"], "as it was");
+        add_uploader_token(&mut values).unwrap();
+        assert_eq!(values["UPLOADER_TOKEN"], token);
+        values.insert("UPLOADER_TOKEN".into(), "short".into());
+        add_uploader_token(&mut values).unwrap();
+        assert_ne!(values["UPLOADER_TOKEN"], token, "random each time");
+        assert_eq!(values["UPLOADER_TOKEN"].len(), 64);
     }
 
     #[test]

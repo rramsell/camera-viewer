@@ -1,0 +1,16 @@
+{
+  "name": "camera-viewer-e2e",
+  "private": true,
+  "type": "module",
+  "description": "Browser tests, run with `just e2e`. Nothing here is part of the viewer.",
+  "scripts": {
+    "test": "playwright test",
+    "browser": "playwright install chromium",
+    "unit": "node unit/run.mjs",
+    "shots": "node shots.mjs"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.66.1"
+  }
+}

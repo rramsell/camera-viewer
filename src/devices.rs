@@ -10,18 +10,21 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::num::NonZeroU32;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ring::pbkdf2;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use crate::files::write_private;
+use crate::files::Writer;
+use crate::limit::Limiter;
 
 /// Browsers cap cookie lifetimes at 400 days.
 pub const TRUSTED_SECS: u64 = 400 * 24 * 3600;
 const SESSION_SECS: u64 = 12 * 3600;
+/// How long the web password is good for changes that need it.
+const PROVED_SECS: u64 = 600;
 const TOUCH_INTERVAL_SECS: u64 = 600;
 /// How often an open stream checks whether its sign-in has expired.
 const EXPIRY_CHECK: Duration = Duration::from_secs(30);
@@ -35,6 +38,17 @@ pub struct Device {
     pub last_seen: u64,
     pub expires: u64,
     pub trusted: bool,
+    /// When the web password was last entered on it. Forgotten at a restart.
+    #[serde(skip)]
+    proved: Option<u64>,
+    /// Its own allowance of wrong passwords, so that nobody else can use it up. It goes
+    /// when the device does, so there are never more of them than devices.
+    #[serde(skip, default = "guesses")]
+    guesses: Arc<Limiter>,
+}
+
+fn guesses() -> Arc<Limiter> {
+    Arc::new(Limiter::for_passwords())
 }
 
 /// The saved file.
@@ -86,62 +100,6 @@ pub struct Devices {
     removed: watch::Sender<()>,
 }
 
-/// Saves the device file on its own thread, so request handlers never wait for
-/// the disk. If several saves queue up, only the newest contents are written.
-struct Writer {
-    shared: Arc<(Mutex<WriterState>, Condvar)>,
-}
-
-#[derive(Default)]
-struct WriterState {
-    pending: Option<String>,
-    busy: bool,
-}
-
-impl Writer {
-    fn start(path: String) -> Self {
-        let shared = Arc::new((Mutex::new(WriterState::default()), Condvar::new()));
-        let thread_shared = shared.clone();
-        std::thread::Builder::new()
-            .name("devices-writer".into())
-            .spawn(move || {
-                let (lock, changed) = &*thread_shared;
-                loop {
-                    let json = {
-                        let mut state = changed
-                            .wait_while(lock.lock().unwrap(), |s| s.pending.is_none())
-                            .unwrap();
-                        state.busy = true;
-                        state.pending.take().unwrap_or_default()
-                    };
-                    if let Err(e) = write_private(&path, &json) {
-                        eprintln!("could not save signed-in devices to {path}: {e}");
-                    }
-                    lock.lock().unwrap().busy = false;
-                    changed.notify_all();
-                }
-            })
-            .expect("can start the devices writer thread");
-        Writer { shared }
-    }
-
-    fn submit(&self, json: String) {
-        let (lock, changed) = &*self.shared;
-        lock.lock().unwrap().pending = Some(json);
-        changed.notify_all();
-    }
-
-    /// Waits until everything submitted so far is on disk.
-    fn flush(&self) {
-        let (lock, changed) = &*self.shared;
-        drop(
-            changed
-                .wait_while(lock.lock().unwrap(), |s| s.pending.is_some() || s.busy)
-                .unwrap(),
-        );
-    }
-}
-
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -159,6 +117,11 @@ pub fn hex(bytes: &[u8]) -> String {
 
 fn hash(token: &str) -> String {
     hex(ring::digest::digest(&ring::digest::SHA256, token.as_bytes()).as_ref())
+}
+
+/// The public id of the device that holds this token.
+pub fn id_of(token: &str) -> String {
+    public_id(&hash(token))
 }
 
 fn public_id(hash: &str) -> String {
@@ -186,7 +149,7 @@ impl Devices {
         let devices = Devices {
             password,
             by_hash: Mutex::new(map),
-            writer: Writer::start(path.to_string()),
+            writer: Writer::start(path.to_string(), "signed-in devices"),
             removed: watch::Sender::new(()),
         };
         devices.save(&devices.by_hash.lock().unwrap());
@@ -210,6 +173,12 @@ impl Devices {
         self.writer.flush();
     }
 
+    /// The same, and whether it worked. If not, a device that was signed out stays so
+    /// only until the program starts again.
+    pub async fn saved(&self) -> bool {
+        self.writer.saved().await
+    }
+
     pub fn add(&self, token: &str, label: String, trusted: bool) {
         self.add_at(token, label, trusted, now());
     }
@@ -221,6 +190,8 @@ impl Devices {
             last_seen: t,
             expires: t + if trusted { TRUSTED_SECS } else { SESSION_SECS },
             trusted,
+            proved: Some(t),
+            guesses: guesses(),
         };
         let mut map = self.by_hash.lock().unwrap();
         map.insert(hash(token), device);
@@ -254,6 +225,44 @@ impl Devices {
         Some(device)
     }
 
+    /// The device's allowance of wrong passwords.
+    pub fn guesses(&self, token: &str) -> Option<Arc<Limiter>> {
+        let map = self.by_hash.lock().unwrap();
+        map.get(&hash(token)).map(|d| d.guesses.clone())
+    }
+
+    /// Notes that the web password was just entered on this device.
+    pub fn prove(&self, token: &str) {
+        self.prove_at(token, now());
+    }
+
+    fn prove_at(&self, token: &str, t: u64) {
+        if let Some(device) = self.by_hash.lock().unwrap().get_mut(&hash(token)) {
+            device.proved = Some(t);
+        }
+    }
+
+    /// Whether the web password was entered on this device a short while ago.
+    pub fn proved(&self, token: &str) -> bool {
+        self.proved_at(token, now())
+    }
+
+    fn proved_at(&self, token: &str, t: u64) -> bool {
+        let map = self.by_hash.lock().unwrap();
+        let at = map.get(&hash(token)).and_then(|d| d.proved);
+        // A clock that was set back counts as a long time.
+        at.and_then(|at| t.checked_sub(at))
+            .is_some_and(|ago| ago < PROVED_SECS)
+    }
+
+    /// As if ten minutes had passed.
+    #[cfg(test)]
+    pub fn forget_proofs(&self) {
+        for device in self.by_hash.lock().unwrap().values_mut() {
+            device.proved = None;
+        }
+    }
+
     /// Completes once `token` is signed out or expires. Unlike `check`, this does
     /// not count as use, so an open stream does not extend the sign-in.
     pub async fn signed_out(&self, token: &str) {
@@ -274,12 +283,15 @@ impl Devices {
         }
     }
 
-    pub fn remove_token(&self, token: &str) {
+    /// Returns whether it was signed in.
+    pub fn remove_token(&self, token: &str) -> bool {
         let mut map = self.by_hash.lock().unwrap();
-        if map.remove(&hash(token)).is_some() {
+        let found = map.remove(&hash(token)).is_some();
+        if found {
             self.save(&map);
             self.removed.send_replace(());
         }
+        found
     }
 
     pub fn remove_id(&self, id: &str) {
@@ -596,5 +608,24 @@ mod tests {
         for (ua, want) in cases {
             assert_eq!(label_from_user_agent(ua), want, "{ua}");
         }
+    }
+
+    #[test]
+    fn the_password_is_good_for_ten_minutes_and_not_across_a_restart() {
+        let store = TempStore::new("proved");
+        let d = store.open(T0);
+        d.add_at("tok", "Phone".into(), true, T0);
+        assert!(d.proved_at("tok", T0) && d.proved_at("tok", T0 + 599));
+        assert!(!d.proved_at("tok", T0 + 600));
+        assert!(!d.proved_at("tok", T0 - 1), "the clock was set back");
+        assert!(!d.proved_at("other", T0));
+        d.prove_at("tok", T0 + 1000);
+        d.prove_at("other", T0 + 1000);
+        assert!(d.proved_at("tok", T0 + 1500) && !d.proved_at("other", T0 + 1000));
+        d.flush();
+        drop(d);
+        let d = store.open(T0 + 1001);
+        assert!(d.check_at("tok", T0 + 1001).is_some());
+        assert!(!d.proved_at("tok", T0 + 1001));
     }
 }

@@ -8,9 +8,10 @@ publish = false
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
-axum-server = { version = "0.7", features = ["tls-rustls-no-provider"] }
+axum-server = { version = "0.9", features = ["tls-rustls-no-provider"] }
 bytes = "1"
 futures-util = "0.3"
+hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 rcgen = "0.13"
 ring = "0.17"
@@ -22,7 +23,9 @@ time = "0.3"
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["test-util"] }
+tokio = { version = "1", features = ["io-std", "test-util"] }
+# The WebSocket client half of what axum already uses.
+tokio-tungstenite = "0.29"
 
 [profile.release]
 opt-level = 3

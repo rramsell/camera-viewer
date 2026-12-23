@@ -14,7 +14,12 @@ pub enum Segment {
     /// `ftyp` + `moov`: what a player needs before any fragment.
     Init(Bytes),
     /// `moof` + `mdat`, plus any other boxes ffmpeg wrote before them.
-    Fragment { bytes: Bytes, key: bool },
+    Fragment {
+        bytes: Bytes,
+        key: bool,
+        /// How many pictures it holds, for the statistics.
+        pictures: u32,
+    },
 }
 
 #[derive(Default)]
@@ -26,6 +31,7 @@ pub struct Splitter {
     default_flags: u32,
     /// Whether the last `moof` seen starts with a keyframe.
     key: bool,
+    pictures: u32,
 }
 
 impl Splitter {
@@ -59,12 +65,14 @@ impl Splitter {
                     // If the flags cannot be read, treat every fragment as a starting
                     // point so viewers still get video, as they did before sharing.
                     self.key = first_sample_is_sync(whole, self.default_flags).unwrap_or(true);
+                    self.pictures = sample_count(whole).unwrap_or(0);
                 }
                 b"mdat" => {
-                    let key = self.key;
+                    let (key, pictures) = (self.key, self.pictures);
                     return Ok(Some(Segment::Fragment {
                         bytes: self.take(),
                         key,
+                        pictures,
                     }));
                 }
                 _ => {}
@@ -169,6 +177,12 @@ fn first_sample_is_sync(moof: &[u8], trex_flags: u32) -> Option<bool> {
     Some(flags & NON_SYNC == 0)
 }
 
+/// The number of samples in the (first track's) fragment.
+fn sample_count(moof: &[u8]) -> Option<u32> {
+    let trun = child(child(payload(moof)?, *b"traf")?, *b"trun")?;
+    u32_at(trun, 4)
+}
+
 fn u32_at(data: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?))
 }
@@ -254,7 +268,14 @@ mod tests {
             while let Some(seg) = s.next_segment().unwrap() {
                 out.push(match seg {
                     Segment::Init(b) => (true, None, b.len()),
-                    Segment::Fragment { bytes, key } => (false, Some(key), bytes.len()),
+                    Segment::Fragment {
+                        bytes,
+                        key,
+                        pictures,
+                    } => {
+                        assert!(pictures <= 1);
+                        (false, Some(key), bytes.len())
+                    }
                 });
             }
         }
@@ -281,6 +302,14 @@ mod tests {
                 "read in chunks of {chunk}"
             );
         }
+    }
+
+    #[test]
+    fn pictures_are_counted() {
+        let one = moof(None, Some(SYNC), None);
+        assert_eq!(sample_count(&one), Some(1));
+        assert_eq!(sample_count(&one[..one.len() - 20]), None);
+        assert_eq!(sample_count(&mp4_box(*b"moof", b"")), None);
     }
 
     #[test]
