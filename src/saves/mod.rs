@@ -5,6 +5,7 @@
 //! One job runs at a time.
 
 mod fetch;
+mod film;
 mod job;
 
 use std::collections::HashSet;
@@ -14,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State as AxumState};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use futures_util::future::BoxFuture;
@@ -26,6 +27,7 @@ use time::PrimitiveDateTime;
 use tokio::sync::Notify;
 use tokio::time::{sleep_until, Instant};
 
+use crate::auth::{self, not_saved};
 use crate::config::Config;
 use crate::dvr::clock::{format_time, parse_time};
 use crate::dvr::Dvr;
@@ -41,6 +43,9 @@ use job::{label, Jitter, Job, State};
 pub const MAX_LENGTH: time::Duration = time::Duration::minutes(15);
 /// Unfinished jobs.
 const MAX_QUEUED: usize = 100;
+/// Of those, the most that were asked for on one device, so that a lost phone cannot keep
+/// the others from saving anything.
+const MAX_FROM_ONE: usize = 40;
 /// Finished jobs that are remembered, so that saving again finds them.
 const MAX_FINISHED: usize = 300;
 /// How soon to look again at a recording that may be growing.
@@ -63,6 +68,8 @@ enum Report {
     Sent {
         file: String,
         reached: u64,
+        /// What it leaves out, in milliseconds.
+        missing: u64,
     },
     Growing(PrimitiveDateTime),
     Longer(PrimitiveDateTime),
@@ -105,6 +112,25 @@ struct Queue {
 struct Stored {
     version: u32,
     jobs: Vec<Job>,
+}
+
+impl Queue {
+    /// Whether one more job may wait, for this camera and range and from this device.
+    fn admit(
+        &self,
+        (camera, start, end): (u32, PrimitiveDateTime, PrimitiveDateTime),
+        by: &str,
+    ) -> Result<(), Refusal> {
+        let waiting = || self.jobs.iter().filter(|j| !j.state.finished());
+        if waiting().any(|j| j.holds(camera, start, end)) {
+            return Err(Refusal::AlreadyWaiting);
+        }
+        let mine = waiting().filter(|j| j.by == by).count();
+        if waiting().count() >= MAX_QUEUED || mine >= MAX_FROM_ONE {
+            return Err(Refusal::QueueFull);
+        }
+        Ok(())
+    }
 }
 
 /// What the worker should do next.
@@ -153,11 +179,16 @@ fn load(path: &str) -> Vec<Job> {
 
 impl Saves {
     pub fn new(cfg: &Config, dvr: &Arc<Dvr>) -> Arc<Self> {
-        let courier = (cfg.uploader_token.len() >= MIN_TOKEN).then(|| {
+        let wanted = cfg.uploader_token.len() >= MIN_TOKEN;
+        if wanted && cfg.spool.is_empty() {
+            eprintln!("saving is off: SPOOL_DIR must name a folder that is kept in memory");
+        }
+        let courier = (wanted && !cfg.spool.is_empty()).then(|| {
             Box::new(Fetcher::new(
                 dvr.clone(),
                 &cfg.uploader,
                 &cfg.uploader_token,
+                cfg.spool.as_ref(),
             )) as Box<dyn Courier>
         });
         let path = format!("{}/saves.json", cfg.data_dir);
@@ -240,6 +271,7 @@ impl Saves {
         name: &str,
         (start, end): (PrimitiveDateTime, PrimitiveDateTime),
         whole: bool,
+        by: &str,
     ) -> Result<Job, Refusal> {
         let mut queue = self.lock();
         let same = |j: &&Job| (j.camera, j.start, j.end) == (camera, start, end);
@@ -250,14 +282,11 @@ impl Saves {
         if let Some(job) = found.as_ref().filter(|_| !revive) {
             return Ok(job.clone());
         }
-        let waiting = queue.jobs.iter().filter(|j| !j.state.finished());
-        if waiting.count() >= MAX_QUEUED {
-            return Err(Refusal::QueueFull);
-        }
         if let Some(job) = found {
             drop(queue);
-            return self.retry(&job.id).ok_or(Refusal::NotListed);
+            return self.retry(&job.id, by);
         }
+        queue.admit((camera, start, end), by)?;
         let now = (self.clock)();
         let paused = queue.pause.map(|(why, _)| why);
         let job = Job {
@@ -279,6 +308,8 @@ impl Saves {
             files: Vec::new(),
             reached: None,
             breaks: Vec::new(),
+            missing: 0,
+            by: by.to_string(),
             mismatches: 0,
             seen_end: None,
             due: None,
@@ -288,11 +319,24 @@ impl Saves {
         Ok(job)
     }
 
-    /// Tries a job now instead of later. One that is under way or done stays so.
-    fn retry(&self, id: &str) -> Option<Job> {
-        self.change(id, |job, queue| {
-            if job.state.active() || job.state == State::Saved {
+    /// Tries a job now instead of later, or does one that is done all over again. One that
+    /// is under way stays so.
+    fn retry(&self, id: &str, by: &str) -> Result<Job, Refusal> {
+        let mut admitted = Ok(());
+        let now = (self.clock)();
+        let job = self.change(id, |job, queue| {
+            if job.state.active() {
                 return;
+            }
+            if job.state.finished() {
+                admitted = queue.admit((job.camera, job.start, job.end), by);
+                if admitted.is_err() {
+                    return;
+                }
+                job.by = by.to_string();
+            }
+            if job.state == State::Saved || job.error == Some(Problem::TooMuch) {
+                job.start_over(now);
             }
             job.due = None;
             job.attempts = 0;
@@ -306,7 +350,8 @@ impl Saves {
                 job.state = State::Queued;
                 job.error = None;
             }
-        })
+        });
+        admitted.and(job.ok_or(Refusal::NotFound))
     }
 
     fn cancel(&self, id: &str) -> Option<Job> {
@@ -435,7 +480,12 @@ impl Saves {
             match news {
                 Report::Fetching => job.state = State::Fetching,
                 Report::Uploading => job.state = State::Uploading,
-                Report::Sent { file, reached } => {
+                Report::Sent {
+                    file,
+                    reached,
+                    missing,
+                } => {
+                    job.missing += missing;
                     job.files.push(file);
                     job.reached = Some(reached);
                     // That is progress, so the waiting starts from the beginning.
@@ -561,6 +611,8 @@ struct JobReply {
     updated: u64,
     /// The files that Proton has.
     files: Vec<String>,
+    /// Seconds of video that the DVR does not have, and so neither do the files.
+    missing: u64,
 }
 
 impl Job {
@@ -584,6 +636,7 @@ impl Job {
             created: self.created,
             updated: self.updated,
             files: self.files.clone(),
+            missing: (self.missing + 500) / 1000,
         }
     }
 }
@@ -596,6 +649,9 @@ enum Refusal {
     /// The DVR lists no recording that holds the whole range.
     NotListed,
     QueueFull,
+    /// A longer save that holds this one has not been done yet.
+    AlreadyWaiting,
+    NotFound,
     Dvr(&'static str),
 }
 
@@ -606,6 +662,8 @@ impl IntoResponse for Refusal {
             Refusal::NotSetUp => (StatusCode::SERVICE_UNAVAILABLE, "not_set_up"),
             Refusal::NotListed => (StatusCode::CONFLICT, "not_listed"),
             Refusal::QueueFull => (StatusCode::TOO_MANY_REQUESTS, "queue_full"),
+            Refusal::AlreadyWaiting => (StatusCode::CONFLICT, "already_waiting"),
+            Refusal::NotFound => return StatusCode::NOT_FOUND.into_response(),
             Refusal::Dvr(code) => (StatusCode::BAD_GATEWAY, code),
         };
         (status, Json(json!({ "error": error }))).into_response()
@@ -626,15 +684,17 @@ pub async fn list_handler(AxumState(state): AxumState<AppState>) -> Response {
 
 pub async fn add_handler(
     AxumState(state): AxumState<AppState>,
+    headers: HeaderMap,
     body: Result<Json<NewSave>, JsonRejection>,
 ) -> Response {
-    match add(&state, body.ok().map(|Json(new)| new)).await {
-        Ok(job) => reply(&state, Some(job)).await,
+    let by = auth::device_id(&headers);
+    match add(&state, body.ok().map(|Json(new)| new), &by).await {
+        Ok(job) => reply(&state, job).await,
         Err(refusal) => refusal.into_response(),
     }
 }
 
-async fn add(state: &AppState, new: Option<NewSave>) -> Result<Job, Refusal> {
+async fn add(state: &AppState, new: Option<NewSave>, by: &str) -> Result<Job, Refusal> {
     let new = new.ok_or(Refusal::BadRequest)?;
     let range = parse_time(&new.start).zip(parse_time(&new.end));
     let (start, end) = range
@@ -652,34 +712,38 @@ async fn add(state: &AppState, new: Option<NewSave>) -> Result<Job, Refusal> {
     let recording = holding.next().ok_or(Refusal::NotListed)?;
     let whole = (recording.start, recording.end) == (start, end);
     let name = state.names.get(new.camera);
-    state.saves.add(new.camera, &name, (start, end), whole)
+    let range = (start, end);
+    state.saves.add(new.camera, &name, range, whole, by)
 }
 
 /// Answers with a job, once it is safely on disk.
-async fn reply(state: &AppState, job: Option<Job>) -> Response {
-    let Some(job) = job else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let saves = state.saves.clone();
-    let _ = tokio::task::spawn_blocking(move || saves.flush()).await;
+async fn reply(state: &AppState, job: Job) -> Response {
+    if !state.saves.writer.saved().await {
+        return not_saved();
+    }
     let queue = state.saves.lock();
     Json(job.view((state.saves.clock)(), &queue)).into_response()
 }
 
 pub async fn retry_handler(
     AxumState(state): AxumState<AppState>,
+    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    let job = state.saves.retry(&id);
-    reply(&state, job).await
+    match state.saves.retry(&id, &auth::device_id(&headers)) {
+        Ok(job) => reply(&state, job).await,
+        Err(refusal) => refusal.into_response(),
+    }
 }
 
 pub async fn cancel_handler(
     AxumState(state): AxumState<AppState>,
     Path(id): Path<String>,
 ) -> Response {
-    let job = state.saves.cancel(&id);
-    reply(&state, job).await
+    match state.saves.cancel(&id) {
+        Some(job) => reply(&state, job).await,
+        None => Refusal::NotFound.into_response(),
+    }
 }
 
 #[cfg(test)]

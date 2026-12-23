@@ -52,7 +52,7 @@ impl Site {
     ) -> Self {
         let fake = Fake::start().await;
         let dir = std::env::temp_dir().join(format!("cv-site-{}-{name}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(dir.join("spool")).unwrap();
         let port = fake.port.to_string();
         let cfg = Config::from_lookup(|key| match key {
             "DVR_HOST" => Some("127.0.0.1".into()),
@@ -64,6 +64,7 @@ impl Site {
             "DATA_DIR" => dir.to_str().map(Into::into),
             "NAMES" => Some("1=Front door,2=../../--help; rm -rf $HOME".into()),
             "UPLOADER" => uploader.map(|u| u.0.into()),
+            "SPOOL_DIR" => dir.join("spool").to_str().map(Into::into),
             "UPLOADER_TOKEN" => uploader.map(|u| u.1.into()),
             _ => None,
         });
@@ -661,6 +662,29 @@ async fn two_viewers_at_once_and_no_more() {
     assert_eq!(next.notes[0]["type"], "start");
 }
 
+/// The DVR goes on past the end, sends nothing that can be shown, or sends it a byte at
+/// a time. Each ends by itself, and gives the DVR back.
+#[tokio::test]
+async fn no_playback_goes_on_for_ever() {
+    for (name, video, code) in [
+        ("endless", Video::Endless, 1000),
+        ("frozen", Video::Frozen, 4002),
+        ("nokey", Video::NoKeyframe, 4002),
+        ("trickle", Video::Trickle(0), 4002),
+        ("trickle-later", Video::Trickle(45), 4002),
+    ] {
+        let site = Site::start(&format!("for-ever-{name}"), quick()).await;
+        site.fake.set(|s| s.video = video);
+        let mut page = site.play(FIRST).await;
+        page.credit(1e6).await;
+        let ended = tokio::time::timeout(Duration::from_secs(20), page.finish());
+        assert_eq!(ended.await.expect(name), code, "{name}");
+        let most = (20 + 3) * 15;
+        assert!(code != 1000 || (20 * 15..=most).contains(&page.samples));
+        site.all_closed().await;
+    }
+}
+
 #[tokio::test]
 async fn failures_are_explained() {
     let site = Site::start("fail", quick()).await;
@@ -787,6 +811,76 @@ async fn live_startup() {
         }
         all.sort_unstable();
         println!("calendar loading: {busy}; first video, in ms: {all:?}");
+    }
+}
+
+/// Whether the length of a recording, or the calendar loading just before, delays the
+/// first video. The log line of each playback says where its time went.
+#[tokio::test]
+#[ignore = "needs the real DVR"]
+async fn live_start_times() {
+    let site = live_site().await;
+    let origin = format!("https://{}", site.host);
+    let today = time::OffsetDateTime::now_utc().date();
+    let mut found: Vec<(i64, u32, String, String, i64)> = Vec::new();
+    for back in [0, 1, 2, 7, 14, 21, 28, 35, 42] {
+        let date = crate::dvr::clock::format_date(today - time::Duration::days(back));
+        let list = site.json(&format!("/api/recordings?date={date}")).await;
+        for camera in list["cameras"].as_array().unwrap() {
+            assert_ne!(camera["error"], "login_refused");
+            let id = u32::try_from(camera["id"].as_u64().unwrap()).unwrap();
+            for r in camera["recordings"].as_array().into_iter().flatten() {
+                let (from, to) = (r["start"].as_str().unwrap(), r["end"].as_str().unwrap());
+                let length = crate::dvr::clock::parse_time(to).unwrap()
+                    - crate::dvr::clock::parse_time(from).unwrap();
+                found.push((back, id, from.into(), to.into(), length.whole_seconds()));
+            }
+        }
+    }
+    found.sort_by_key(|r| r.4);
+    // The longest and a short one of each age.
+    let pick = |new: bool, long: bool| {
+        let mut list: Vec<_> = found.iter().filter(|r| (r.0 < 3) == new).collect();
+        if long {
+            list.reverse();
+        } else {
+            list.retain(|r| r.4 >= 5);
+        }
+        list.into_iter().take(4).cloned().collect::<Vec<_>>()
+    };
+    let groups = [
+        ("new, long", pick(true, true)),
+        ("new, short", pick(true, false)),
+        ("old, long", pick(false, true)),
+        ("old, short", pick(false, false)),
+    ];
+    let mut month = today;
+    for calendar in [true, false] {
+        for (kind, list) in &groups {
+            for (back, id, from, to, length) in list {
+                if calendar {
+                    // A month that was not asked for before, to its end, as a person sees it.
+                    month = month.replace_day(1).unwrap().previous_day().unwrap();
+                    let text = crate::dvr::clock::format_month(month);
+                    let path = format!("/api/recordings/days?month={text}");
+                    while site.json(&path).await["pending"] == true {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                }
+                let begun = Instant::now();
+                let path = format!("/ws/playback/{id}?start={from}&end={to}");
+                let mut page = site.connect(&path, TOKEN, &origin).await.unwrap();
+                while page.samples == 0 {
+                    page.next(Duration::from_secs(15)).await.expect("video");
+                }
+                println!(
+                    "RESULT {kind} ({length} s, {back} days ago), after a calendar: {calendar}: {} ms",
+                    begun.elapsed().as_millis()
+                );
+                drop(page);
+                site_settles().await;
+            }
+        }
     }
 }
 

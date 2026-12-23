@@ -5,6 +5,8 @@
 //! from one, and `link.rs` writes nothing else, so sending any other command, such
 //! as the ones that change settings or format the disk, does not compile.
 
+use std::collections::BTreeMap;
+
 use bytes::{Buf, Bytes, BytesMut};
 use time::{Date, PrimitiveDateTime, Time};
 
@@ -336,19 +338,22 @@ fn recordings(body: &[u8]) -> Result<Vec<Recording>, &'static str> {
 
 pub enum Packet {
     Fragment(Fragment),
+    /// Something that says nothing about the video.
+    Other,
     /// The end of the recording.
     End,
 }
 
 /// Part of one video frame.
 pub struct Fragment {
-    pub frame_size: u32,
+    /// Which frame it belongs to.
+    pub frame: u32,
     pub count: u16,
     pub index: u16,
     pub payload: Bytes,
 }
 
-/// Splits received bytes into playback packets, leaving out those to be ignored.
+/// Splits received bytes into playback packets.
 #[derive(Default)]
 pub struct PacketDecoder {
     buf: BytesMut,
@@ -392,7 +397,7 @@ impl PacketDecoder {
             self.skip = usize::from(h[0] & 0xFC);
             if count > 0 {
                 let fragment = Fragment {
-                    frame_size: u32_at(&h, 4)?,
+                    frame: u32_at(&h, 4)?,
                     count,
                     index: u16_at(&h, 8)?,
                     payload: Bytes::new(),
@@ -401,53 +406,63 @@ impl PacketDecoder {
             } else if h[0] & 3 == 2 {
                 // A control message, whose header is 4 bytes longer than a packet's.
                 self.skip += HEADER - PACKET_HEADER;
+                return Some(Packet::Other);
             } else if h[1] == 0x02 {
                 return Some(Packet::End);
             } else {
                 self.skip += len;
+                return Some(Packet::Other);
             }
         }
     }
 }
 
+/// The most fragments that a frame of `MAX_FRAME` can need. The DVR puts 1400 bytes in
+/// every fragment but a frame's last one: of 3,085 real frames none was cut otherwise,
+/// and the largest had 272 fragments.
+pub const MAX_FRAGMENTS: u16 = (MAX_FRAME / 1400) as u16 + 1;
+const TOO_LARGE: &str = "the DVR sent a video frame that is too large";
+
 /// Joins fragments into whole frames.
 #[derive(Default)]
 pub struct Assembler {
-    size: u32,
-    parts: Vec<Option<Box<[u8]>>>,
-    arrived: usize,
+    frame: u32,
+    count: u16,
+    /// By index. Takes no more memory than what has arrived.
+    parts: BTreeMap<u16, Box<[u8]>>,
     bytes: usize,
 }
 
 impl Assembler {
     /// Adds a fragment, and returns the joined frame once all have arrived.
     pub fn add(&mut self, f: &Fragment) -> Result<Option<Bytes>, &'static str> {
-        let (count, index) = (usize::from(f.count), usize::from(f.index));
-        if index >= count {
+        if f.count > MAX_FRAGMENTS {
+            self.clear();
+            return Err(TOO_LARGE);
+        }
+        if f.index >= f.count {
             return Ok(None);
         }
-        let restarted = index == 0 && self.parts.first().is_some_and(Option::is_some);
-        if restarted || f.frame_size != self.size || count != self.parts.len() {
+        let restarted = f.index == 0 && self.parts.contains_key(&0);
+        if restarted || (f.frame, f.count) != (self.frame, self.count) {
             self.clear();
-            self.size = f.frame_size;
-            self.parts.resize(count, None);
+            (self.frame, self.count) = (f.frame, f.count);
         }
-        if self.parts[index].is_some() {
+        if self.parts.contains_key(&f.index) {
             return Ok(None);
         }
         self.bytes += f.payload.len();
         if self.bytes > MAX_FRAME {
             self.clear();
-            return Err("the DVR sent a video frame that is too large");
+            return Err(TOO_LARGE);
         }
         // Copied, because a slice would keep the whole receive buffer alive.
-        self.parts[index] = Some(Box::from(&f.payload[..]));
-        self.arrived += 1;
-        if self.arrived < count {
+        self.parts.insert(f.index, Box::from(&f.payload[..]));
+        if self.parts.len() < usize::from(f.count) {
             return Ok(None);
         }
         let mut joined = Vec::with_capacity(self.bytes);
-        for part in self.parts.iter().flatten() {
+        for part in self.parts.values() {
             joined.extend_from_slice(part);
         }
         self.clear();

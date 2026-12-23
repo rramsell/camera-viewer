@@ -45,6 +45,11 @@ pub fn current_device(state: &AppState, headers: &HeaderMap) -> Option<(String, 
     Some((token, device))
 }
 
+/// What to call the device that sent a request, when remembering what it asked for.
+pub fn device_id(headers: &HeaderMap) -> String {
+    cookie_token(headers).map_or(String::new(), |token| devices::id_of(&token))
+}
+
 pub fn is_authed(state: &AppState, headers: &HeaderMap) -> bool {
     current_device(state, headers).is_some()
 }

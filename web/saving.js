@@ -19,6 +19,7 @@ const REASONS = {
   dvr_failed: 'The recorder answered with an error.',
   dvr_busy: 'The recorder is busy.',
   short: 'The recorder didn’t send all of the video.',
+  too_much: 'The recorder sent far more video than there can be.',
   gone: 'The recorder no longer has this recording.',
   uploader: 'The uploader isn’t answering.',
   busy: 'The uploader is still busy.',
@@ -36,10 +37,19 @@ const REFUSALS = {
   not_set_up: 'Saving isn’t set up yet. Admin says how.',
   not_listed: 'The recorder no longer lists this recording',
   queue_full: 'Too many recordings are waiting already',
+  already_waiting: 'This is part of a longer save that is still waiting',
+  not_saved: 'This couldn’t be written down, so it may be forgotten if the viewer restarts',
   bad_request: 'That can’t be saved',
   failed: 'That didn’t work. Try again.',
 };
 export const refusal = code => REFUSALS[code] ?? explain(code).title;
+
+/** What a finished save leaves out, because the recorder doesn’t have it. */
+function gaps({ missing }) {
+  if (!missing) return '';
+  const long = missing < 90 ? `${missing} s` : `${Math.round(missing / 60)} min`;
+  return `The recorder has no video for about ${long} of it.`;
+}
 
 function inTime(seconds) {
   if (seconds < 60) return 'shortly';
@@ -63,7 +73,7 @@ export function describe(job) {
     case 'uploading':
       return { look: 'sending', label: 'Sending', detail: sent ? `Part ${sent + 1}. A long recording is sent in parts.` : '' };
     case 'saved':
-      return { look: 'saved', label: 'Saved', detail: sent > 1 ? `In ${sent} parts.` : '' };
+      return { look: 'saved', label: job.missing ? 'Saved, with gaps' : 'Saved', detail: [gaps(job), sent > 1 ? `In ${sent} parts.` : ''].filter(Boolean).join(' ') };
     case 'retrying':
       return { look: 'trouble', label: `Trying again ${again}`, detail: attention + why };
     case 'paused':
@@ -103,7 +113,7 @@ export function summary(recording, jobs) {
   if (whole) return describe(whole);
   if (!part) return null;
   const said = describe(part);
-  return { ...said, label: said.look === 'saved' ? 'Part saved' : `Part: ${said.label[0].toLowerCase()}${said.label.slice(1)}` };
+  return { ...said, label: said.look === 'saved' ? said.label.replace('Saved', 'Part saved') : `Part: ${said.label[0].toLowerCase()}${said.label.slice(1)}` };
 }
 
 /**

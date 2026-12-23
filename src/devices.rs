@@ -119,6 +119,11 @@ fn hash(token: &str) -> String {
     hex(ring::digest::digest(&ring::digest::SHA256, token.as_bytes()).as_ref())
 }
 
+/// The public id of the device that holds this token.
+pub fn id_of(token: &str) -> String {
+    public_id(&hash(token))
+}
+
 fn public_id(hash: &str) -> String {
     hash.chars().take(12).collect()
 }

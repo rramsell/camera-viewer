@@ -15,6 +15,8 @@ use super::DvrError;
 
 /// Unanswered requests for data in a row before giving up.
 const MAX_ASKS: u32 = 4;
+/// Packets handled in a row before others get a turn. The largest frames have 272.
+const TURN: u32 = 512;
 
 /// Dropping this closes its connection.
 pub struct Playback {
@@ -77,14 +79,19 @@ impl Playback {
     /// The next frame, or `None` at the end of the recording. While this is not
     /// being called, unread data fills the connection and the DVR has to wait.
     pub async fn next_frame(&mut self) -> Result<Option<Frame>, DvrError> {
-        let mut asks = 0;
+        let (mut asks, mut handled) = (0, 0u32);
         while !self.ended {
             while let Some(packet) = self.packets.next_packet() {
+                handled += 1;
+                if handled.is_multiple_of(TURN) {
+                    tokio::task::yield_now().await;
+                }
                 match packet {
                     Packet::End => {
                         self.ended = true;
                         return Ok(None);
                     }
+                    Packet::Other => {}
                     Packet::Fragment(f) => {
                         let joined = self.frames.add(&f).map_err(DvrError::Garbled)?;
                         if let Some(frame) = joined.as_ref().and_then(Frame::parse) {

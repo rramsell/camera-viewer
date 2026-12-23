@@ -193,6 +193,8 @@ test('every state of a save is put in words, and only one is called saved', () =
   for (const state of ['fetching', 'uploading']) assert.equal(says({ state }).label, 'Sending');
   assert.equal(says({ state: 'saved', files: ['a'] }).label, 'Saved');
   assert.equal(says({ state: 'saved', files: ['a', 'b'] }).detail, 'In 2 parts.');
+  assert.deepEqual(says({ state: 'saved', files: ['a'], missing: 12 }), { look: 'saved', label: 'Saved, with gaps', detail: 'The recorder has no video for about 12 s of it.' });
+  assert.match(says({ state: 'saved', files: ['a', 'b'], missing: 200 }).detail, /about 3 min of it\. In 2 parts\./);
   assert.equal(says({ state: 'retrying', error: 'network', retry_in: 240 }).label, 'Trying again in 4 min');
   assert.equal(says({ state: 'retrying', error: 'network', retry_in: 5 }).label, 'Trying again shortly');
   assert.equal(says({ state: 'retrying', error: 'network', retry_in: 3600 }).label, 'Trying again in an hour');
@@ -217,6 +219,7 @@ test('a recording shows its own save, or that of a part', () => {
   assert.equal(label([job({ camera: 2 }), job({ from: 160, to: 200 }), job({ state: 'cancelled' })]), undefined);
   assert.equal(label([job({ state: 'saved', files: ['a'] })]), 'Saved');
   assert.equal(label([job({ to: 130, state: 'saved', files: ['a'] })]), 'Part saved');
+  assert.equal(label([job({ to: 130, state: 'saved', files: ['a'], missing: 3 })]), 'Part saved, with gaps');
   assert.equal(label([job({ to: 130 })]), 'Part: waiting');
   assert.equal(label([job({ state: 'saved', files: ['a'] }), job({ to: 130 })]), 'Saved');
 });

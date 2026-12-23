@@ -113,6 +113,32 @@ test('admin with problems', async ({ page, open, server }, info) => {
   await page.screenshot({ path: `screenshots/${info.project.name}/admin-problems-whole.png`, fullPage: true });
 });
 
+test('a save with gaps', async ({ page, open, server }, info) => {
+  await server.tell({ video: 'gap' });
+  await open(PLAY);
+  await playing(page);
+  await page.click('#save');
+  await expect(page.locator('#save-state')).toContainText('Trying again', { timeout: 20_000 });
+  await page.evaluate(async () => {
+    const { saves: [{ id }] } = await (await fetch('/api/saves')).json();
+    await fetch(`/api/saves/${id}/retry`, { method: 'POST' });
+  });
+  await expect(page.locator('#save-state')).toContainText('with gaps', { timeout: 20_000 });
+  await page.waitForTimeout(4000);
+  await page.mouse.move(100, 100);
+  await page.waitForTimeout(400);
+  await shot(page, info, 'save-gaps');
+  await page.goto(`${server.url}/admin`);
+  await expect(page.locator('.job')).toHaveCount(1);
+  await page.screenshot({ path: `screenshots/${info.project.name}/admin-gaps-whole.png`, fullPage: true });
+});
+
+test('sign-in after a sign-out that was not written down', async ({ page, server }, info) => {
+  await page.goto(`${server.url}/login?unsaved`);
+  await expect(page.locator('#unsaved')).toBeVisible();
+  await shot(page, info, 'login-unsaved');
+});
+
 test('saving', async ({ page, open, server }, info) => {
   await server.tell({ uploads: ['', 'network'] });
   await open(PLAY);

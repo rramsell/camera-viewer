@@ -42,7 +42,11 @@ impl Courier for Arc<Script> {
                 }
                 Act::Part(p) => {
                     let file = "part1.mp4".into();
-                    report(Report::Sent { file, reached: 7 });
+                    report(Report::Sent {
+                        file,
+                        reached: 7,
+                        missing: 0,
+                    });
                     Err(p)
                 }
                 Act::Panic => panic!("on purpose"),
@@ -99,7 +103,9 @@ impl Test {
     fn add(&self, minute: i64) -> Result<Job, Refusal> {
         let start = at("2026-12-10T00:00:00") + time::Duration::minutes(minute);
         let end = start + time::Duration::seconds(30);
-        self.saves.add(1, "Front door", (start, end), true)
+        // From several devices, since one may not fill the queue.
+        let by = format!("device {}", minute % 3);
+        self.saves.add(1, "Front door", (start, end), true, &by)
     }
 
     fn job(&self, id: &str) -> Job {
@@ -185,6 +191,8 @@ fn example(state: State) -> Job {
         files: Vec::new(),
         reached: None,
         breaks: Vec::new(),
+        missing: 0,
+        by: String::new(),
         mismatches: 0,
         seen_end: None,
         due: None,
@@ -287,7 +295,7 @@ async fn signed_out_pauses_everything_until_signed_in() {
     assert_eq!(test.saves.view().proton, Proton::SignedOut);
     // Trying one now only looks again.
     let asked = *test.script.asked.lock().unwrap();
-    assert_eq!(test.saves.retry(&first).unwrap().state, State::Paused);
+    assert_eq!(test.saves.retry(&first, "x").unwrap().state, State::Paused);
     test.pass(Duration::ZERO).await;
     assert!(*test.script.asked.lock().unwrap() > asked);
     assert_eq!(test.calls(), 1, "nothing is fetched meanwhile");
@@ -394,6 +402,52 @@ async fn the_queue_and_its_history_have_limits() {
         newest,
         "the oldest are forgotten"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_device_cannot_fill_the_queue() {
+    let test = Test::new("one", &[Act::Fetch]);
+    let add = |minute: i64, by: &str| {
+        let start = at("2026-12-10T00:00:00") + time::Duration::minutes(minute);
+        let end = start + time::Duration::seconds(30);
+        test.saves.add(1, "Front door", (start, end), true, by)
+    };
+    for minute in 0..40 {
+        add(minute, "lost").unwrap();
+    }
+    assert_eq!(add(40, "lost"), Err(Refusal::QueueFull));
+    let mine = add(40, "mine").unwrap().id;
+    // Nor by asking again for what is done.
+    test.saves.cancel(&mine);
+    let again = test.saves.retry(&mine, "lost");
+    assert_eq!(again, Err(Refusal::QueueFull));
+    assert!(test.saves.retry(&mine, "mine").is_ok());
+    // It can still ask for a try of what is waiting.
+    test.pass(Duration::ZERO).await;
+    let waiting = test.saves.lock().jobs[5].id.clone();
+    assert!(test.saves.retry(&waiting, "lost").is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_save_within_one_that_is_waiting_is_refused() {
+    let test = Test::new("within", &[Act::Fetch]);
+    let add = |camera, from, to| {
+        let time = |t: &str| at(&format!("2026-12-10T08:{t}"));
+        let range = (time(from), time(to));
+        test.saves.add(camera, "Front door", range, false, "x")
+    };
+    let long = add(1, "00:00", "10:00").unwrap().id;
+    for (from, to) in [("00:00", "05:00"), ("05:00", "10:00"), ("03:00", "04:00")] {
+        assert_eq!(add(1, from, to), Err(Refusal::AlreadyWaiting));
+    }
+    test.pass(Duration::ZERO).await;
+    assert_eq!(test.job(&long).state, State::Fetching);
+    assert_eq!(add(1, "03:00", "04:00"), Err(Refusal::AlreadyWaiting));
+    assert!(add(2, "03:00", "04:00").is_ok(), "another camera");
+    assert!(add(1, "09:00", "11:00").is_ok(), "not all of it");
+    assert_eq!(add(1, "00:00", "10:00").unwrap().id, long, "the same one");
+    test.saves.cancel(&long);
+    assert!(add(1, "03:00", "04:00").is_ok(), "not waiting any more");
 }
 
 #[tokio::test(start_paused = true)]

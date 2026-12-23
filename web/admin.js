@@ -34,11 +34,11 @@ function createSavesList({ cameras }, saves) {
     const when = `${shortDate(dateAt(job.from))}, ${shownClock(job.from)} to ${shownClock(job.to)}`;
     const button = (what, text) => el('button', { className: 'button', textContent: text, data: { what }, aria: { label: `${text} ${name}, ${when}` },
       on: { click: async e => { e.target.disabled = true; if (!await saves.act(job.id, what)) e.target.disabled = false; } } });
-    const again = !job.state.match(/^(fetching|uploading|saved)$/) && (job.state !== 'queued' || job.error);
+    const again = !job.state.match(/^(fetching|uploading)$/) && (job.state !== 'queued' || job.error);
     return el('li', { className: 'job', data: { look, id: job.id } }, icon(LOOKS[look]),
       el('div', {}, el('b', { textContent: name }), el('p', { className: 'quiet', textContent: when }),
         el('p', { className: 'state' }, el('span', { textContent: detail ? `${label}.` : label }), detail ? ` ${detail}` : null)),
-      el('div', { className: 'jobactions' }, again ? button('retry', 'Retry') : null, isFinished(job) ? null : button('cancel', 'Cancel')));
+      el('div', { className: 'jobactions' }, again ? button('retry', job.state === 'saved' ? 'Save again' : 'Retry') : null, isFinished(job) ? null : button('cancel', 'Cancel')));
   }
 
   function show() {

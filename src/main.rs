@@ -23,6 +23,7 @@ mod saves;
 mod setup;
 mod snapshot;
 mod source;
+mod spool;
 mod stream;
 mod tls;
 mod uploader;

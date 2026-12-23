@@ -1,14 +1,17 @@
 //! The client against the fake DVR.
 
+use std::future::Future;
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::Arc;
 use std::time::Duration;
 
 use time::Date;
+use tokio::time::Instant;
 
 use super::clock::parse_date;
 use super::fake::{at, h264, quick, Fake, Search, Video};
 use super::*;
+use crate::source::{Place, Source};
 
 fn camera(n: u32) -> Channel {
     Channel::of_camera(n).unwrap()
@@ -239,6 +242,53 @@ async fn playback_failures() {
     let (start, end) = (at("2026-12-10T08:00:00"), at("2026-12-10T08:00:20"));
     let refused = dvr.play(&slot, camera(1), start, end).await;
     assert_eq!(refused.err(), Some(DvrError::Refused(50)));
+}
+
+/// What has arrived is read without waiting, so without turns nothing else would run.
+#[tokio::test]
+async fn reading_lets_others_have_a_turn() {
+    let fake = Fake::start().await;
+    fake.set(|s| s.video = Video::Crumbs);
+    let dvr = fake.client(quick());
+    let slot = dvr.viewer_slot().await.unwrap();
+    let mut playback = open(&dvr, &slot).await;
+    // Until all of it is there to be read.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut turns = 0;
+    let mut next = Box::pin(playback.next_frame());
+    let end = std::future::poll_fn(|cx| {
+        turns += 1;
+        next.as_mut().poll(cx)
+    });
+    assert!(end.await.unwrap().is_none());
+    assert!(turns > 6000 / 600, "only {turns} for 6000 packets");
+}
+
+/// Every frame comes in time, but all of them together take far too long.
+#[tokio::test]
+async fn a_dvr_slower_than_the_video_itself_is_given_up() {
+    let fake = Fake::start().await;
+    fake.set(|s| s.video = Video::Slow(Duration::from_millis(600)));
+    let (start, end) = (at("2026-12-10T08:00:00"), at("2026-12-10T08:00:01"));
+    // So that it is neither one wait that is too long, nor silence.
+    let timing = Timing {
+        ask_again: Duration::from_millis(500),
+        frame: Duration::from_secs(1),
+        ..quick()
+    };
+    let dvr = fake.client(timing);
+    let mut source = Source::new(dvr, Place::Save, camera(1), start, end);
+    let (started, mut frames) = (Instant::now(), 0);
+    let error = loop {
+        match source.frame().await {
+            Ok(Some(_)) => frames += 1,
+            Ok(None) => panic!("all {frames} frames came"),
+            Err(e) => break e,
+        }
+    };
+    assert_eq!(error, DvrError::Lost);
+    assert!((4..15).contains(&frames), "{frames} frames");
+    assert!(started.elapsed() < Duration::from_secs(6));
 }
 
 #[tokio::test]

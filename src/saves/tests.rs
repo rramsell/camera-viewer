@@ -28,7 +28,9 @@ impl Setup {
         let host = proton.host.clone();
         let name = format!("save-{name}");
         let site = Site::start_with(&name, quick(), uploader, |state| {
-            let mut fetcher = Fetcher::new(state.recordings.dvr.clone(), &host, fake::TOKEN);
+            let dvr = state.recordings.dvr.clone();
+            let spool = state.cfg.spool.as_ref();
+            let mut fetcher = Fetcher::new(dvr, &host, fake::TOKEN, spool);
             fetcher.split_at = split_at;
             let path = format!("{}/saves.json", state.cfg.data_dir);
             state.saves = Saves::build(&path, Some(Box::new(fetcher)), Box::new(unix_time), 1);
@@ -77,6 +79,10 @@ impl Setup {
     async fn assert_clean(&self) {
         self.proton.assert_clean().await;
         self.site.state.saves.flush();
+        // Windows takes a moment to let go of the file of a program that was killed.
+        let spool = self.site.dir.join("spool");
+        let empty = || std::fs::read_dir(&spool).unwrap().next().is_none();
+        crate::dvr::tests::eventually("the spool is empty", empty).await;
         assert_eq!(video_in(&self.site.dir), Vec::<PathBuf>::new());
         self.site.all_closed().await;
     }
@@ -148,6 +154,122 @@ async fn too_little_video_is_a_failure() {
     assert_eq!(job["error"], "short");
     assert_eq!(t.proton.files().len(), 1);
     t.assert_clean().await;
+}
+
+/// The DVR goes on past the end that was asked for, and never says that it is done.
+#[tokio::test]
+async fn video_without_end_is_cut_at_the_end() {
+    let t = Setup::new("endless").await;
+    t.site.fake.set(|s| s.video = Video::Endless);
+    let id = t.save(1, START, END).await;
+    t.wait(&id, "saved").await;
+    let frames = t.proton.frames()[0];
+    assert!((20 * 15..=23 * 15).contains(&frames), "{frames} frames");
+    t.assert_clean().await;
+
+    // The time stands still, so the end never comes.
+    t.site.fake.set(|s| s.video = Video::Frozen);
+    let stuck = t
+        .save(1, "2026-12-10T09:30:00", "2026-12-10T09:30:05")
+        .await;
+    assert_eq!(t.wait(&stuck, "failed").await["error"], "too_much");
+    assert_eq!(t.proton.files().len(), 1);
+    t.assert_clean().await;
+}
+
+/// Small enough parts for one save to need more than it may have.
+#[tokio::test]
+async fn a_save_has_a_limited_number_of_parts() {
+    let t = Setup::with_parts("many", 1).await;
+    let id = t.save(1, START, END).await;
+    let job = t.wait(&id, "failed").await;
+    assert_eq!(job["error"], "too_much");
+    assert_eq!(job["files"].as_array().unwrap().len(), 10);
+    t.assert_clean().await;
+}
+
+/// The queue must go on, whatever the DVR does with one recording.
+#[tokio::test]
+async fn a_recording_that_never_comes_does_not_hold_up_the_next() {
+    for (name, video, error) in [
+        ("nokey", Video::NoKeyframe, "short"),
+        ("trickle", Video::Trickle(0), "dvr_lost"),
+        ("later", Video::Trickle(15), "dvr_lost"),
+        ("slow", Video::Slow(Duration::from_millis(250)), "dvr_lost"),
+    ] {
+        let t = Setup::new(name).await;
+        t.site.fake.set(|s| s.video = video);
+        let id = t.save(1, START, "2026-12-10T08:00:03").await;
+        assert_eq!(t.wait(&id, "retrying").await["error"], error, "{name}");
+        t.site.fake.set(|s| s.video = Video::Normal);
+        let next = t
+            .save(1, "2026-12-10T09:30:00", "2026-12-10T09:30:05")
+            .await;
+        t.wait(&next, "saved").await;
+        t.assert_clean().await;
+    }
+}
+
+#[tokio::test]
+async fn gaps_in_a_recording_are_not_hidden() {
+    let t = Setup::new("gaps").await;
+    t.site.fake.set(|s| s.video = Video::Gap(5));
+    let id = t.save(1, START, END).await;
+    assert_eq!(t.wait(&id, "retrying").await["error"], "short");
+    assert_eq!(t.job(&id).await["missing"], 0);
+    t.now(&id, "retry").await;
+    let job = t.wait(&id, "saved").await;
+    assert_eq!(job["missing"], 5);
+    assert_eq!(t.proton.frames(), [15 * 15]);
+
+    // With most of it missing there is hardly anything to keep.
+    t.site.fake.set(|s| s.video = Video::Gap(20));
+    let id = t
+        .save(1, "2026-12-10T09:30:00", "2026-12-10T09:30:30")
+        .await;
+    for _ in 0..3 {
+        assert_eq!(t.wait(&id, "retrying").await["error"], "short");
+        t.now(&id, "retry").await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    t.wait(&id, "retrying").await;
+    assert_eq!(t.proton.files().len(), 1);
+    t.assert_clean().await;
+}
+
+#[tokio::test]
+async fn a_finished_save_can_be_sent_again_under_the_same_name() {
+    let t = Setup::new("again").await;
+    let id = t.save(1, START, END).await;
+    let job = t.wait(&id, "saved").await;
+    let files = t.proton.files();
+    let uploads = t.proton.count("upload");
+
+    // Still there, so the tool skips it.
+    t.now(&id, "retry").await;
+    t.wait(&id, "saved").await;
+    assert_eq!(t.proton.files(), files);
+    assert_eq!(t.proton.count("upload"), uploads + 1, "it was sent anew");
+
+    // Deleted in Proton Drive by someone.
+    t.proton.set("files", json!({}));
+    t.now(&id, "retry").await;
+    assert_eq!(t.wait(&id, "saved").await["files"], job["files"]);
+    assert_eq!(t.proton.files(), files);
+    t.assert_clean().await;
+}
+
+#[tokio::test]
+async fn a_save_that_is_not_on_disk_is_not_called_done() {
+    let t = Setup::new("unsaved").await;
+    t.site.state.saves.flush();
+    std::fs::create_dir(t.site.dir.join("saves.json.tmp")).unwrap();
+    let body = json!({"camera": 1, "start": START, "end": END});
+    let answer = t.post("/api/saves", body).await;
+    assert_eq!(answer, (500, json!({"error": "not_saved"})));
+    let list = t.site.json("/api/saves").await;
+    let id = list["saves"][0]["id"].as_str().unwrap();
+    t.wait(id, "saved").await;
 }
 
 #[tokio::test]

@@ -40,6 +40,8 @@ pub enum DvrError {
     Refused(u16),
     /// The DVR sent something that could not be understood.
     Garbled(&'static str),
+    /// Far more video came than the time asked for can hold.
+    TooMuch,
     /// All playbacks are in use.
     Busy,
 }
@@ -51,7 +53,7 @@ impl DvrError {
             DvrError::LoginRefused(_) | DvrError::BadCredentials => "login_refused",
             DvrError::Unreachable => "unreachable",
             DvrError::Lost => "lost",
-            DvrError::Refused(_) | DvrError::Garbled(_) => "failed",
+            DvrError::Refused(_) | DvrError::Garbled(_) | DvrError::TooMuch => "failed",
             DvrError::Busy => "busy",
         }
     }
@@ -87,6 +89,7 @@ impl fmt::Display for DvrError {
             DvrError::Lost => f.write_str("the DVR stopped responding"),
             DvrError::Refused(code) => write!(f, "the DVR refused the request (code {code})"),
             DvrError::Garbled(what) => f.write_str(what),
+            DvrError::TooMuch => f.write_str("the DVR sent more video than there can be"),
             DvrError::Busy => f.write_str("too many recordings are being played"),
         }
     }
@@ -111,6 +114,9 @@ pub struct Timing {
     pub too_many_users: Duration,
     /// Playback data is requested again if none arrives for this long.
     pub ask_again: Duration,
+    /// Longest wait for one frame, however many tries it takes and however much else
+    /// arrives, and for the first keyframe. It normally takes a second at most.
+    pub frame: Duration,
     /// How long a new viewer waits for another's playback to end.
     pub slot: Duration,
     /// A paused viewer's DVR connection is let go after this long.
@@ -131,6 +137,7 @@ impl Default for Timing {
             refused: Duration::from_secs(15 * 60),
             too_many_users: Duration::from_secs(60),
             ask_again: Duration::from_secs(2),
+            frame: Duration::from_secs(30),
             slot: Duration::from_secs(3),
             release: Duration::from_secs(60),
             paused: Duration::from_secs(10 * 60),

@@ -50,6 +50,9 @@ pub struct Config {
     /// Host and port of the uploader, and the secret it shares with the viewer.
     pub uploader: String,
     pub uploader_token: String,
+    /// A folder in memory, for the file of a save. Without one nothing is saved, so that
+    /// no video ever ends up on a disk by accident.
+    pub spool: String,
 }
 
 impl Config {
@@ -97,6 +100,7 @@ impl Config {
             tls_hosts: list(&var("TLS_HOSTS", "localhost,127.0.0.1")),
             uploader: var("UPLOADER", "uploader:47655"),
             uploader_token: var("UPLOADER_TOKEN", ""),
+            spool: var("SPOOL_DIR", ""),
         }
     }
 

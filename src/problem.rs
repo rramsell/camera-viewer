@@ -18,6 +18,8 @@ pub enum Problem {
     Growing,
     /// Less video came than was asked for.
     Short,
+    /// Far more video came than the recording can hold.
+    TooMuch,
     /// The DVR no longer lists the recording.
     Gone,
     /// The uploader could not be reached, or went away.
@@ -54,7 +56,7 @@ impl Problem {
         match self {
             Problem::Growing => Response::Wait,
             Problem::SignedOut | Problem::Full => Response::Pause,
-            Problem::Gone => Response::GiveUp,
+            Problem::Gone | Problem::TooMuch => Response::GiveUp,
             _ => Response::Retry,
         }
     }
@@ -67,6 +69,7 @@ impl From<DvrError> for Problem {
             DvrError::Unreachable => Problem::DvrUnreachable,
             DvrError::Lost => Problem::DvrLost,
             DvrError::Refused(_) | DvrError::Garbled(_) => Problem::DvrFailed,
+            DvrError::TooMuch => Problem::TooMuch,
             DvrError::Busy => Problem::DvrBusy,
         }
     }

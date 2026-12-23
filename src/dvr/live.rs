@@ -294,3 +294,60 @@ async fn live_edges() {
         }
     }
 }
+
+/// How the DVR cuts frames into fragments, which the limits in `wire.rs` rely on.
+#[tokio::test]
+#[ignore = "needs the real DVR"]
+async fn live_fragments() {
+    use super::wire::{MessageDecoder, Packet, PacketDecoder, Request, OPEN_PLAYBACK};
+    let (dvr, cameras) = real();
+    let found = recent(&dvr, &cameras, 2).await;
+    let session = dvr.session().await.unwrap();
+    // Frames, fragments that were not 1400 bytes although others followed, frames
+    // whose fragments differed in the header, and the most fragments.
+    let (mut frames, mut uneven, mut mixed, mut most) = (0u32, 0u32, 0u32, 0);
+    for &cam in &cameras {
+        let mine = found.iter().filter(|(c, _)| *c == cam);
+        let Some((_, r)) = mine.max_by_key(|(_, r)| length(r)) else {
+            continue;
+        };
+        let mut link = dvr.connect().await.unwrap();
+        let open = Request::OpenPlayback {
+            session: session.id,
+            channel: Channel::of_camera(cam).unwrap(),
+            start: r.start,
+            end: r.end,
+        };
+        let sequence = link.send(&open).await.unwrap();
+        let mut decoder = MessageDecoder::default();
+        let reply = link.reply(&mut decoder, OPEN_PLAYBACK, sequence).await;
+        assert_eq!(reply.unwrap().ack, 0);
+        link.send(&Request::MoreData).await.unwrap();
+        let mut packets = PacketDecoder::new(decoder.into_rest());
+        let (mut read, mut same) = (0u32, (0, 0));
+        'video: while read < 1500 {
+            while let Some(packet) = packets.next_packet() {
+                let Packet::Fragment(f) = packet else {
+                    break 'video;
+                };
+                if f.index == 0 {
+                    same = (f.count, f.frame);
+                }
+                mixed += u32::from(same != (f.count, f.frame));
+                if f.index + 1 < f.count {
+                    uneven += u32::from(f.payload.len() != 1400);
+                    continue;
+                }
+                most = most.max(f.count);
+                (read, frames) = (read + 1, frames + 1);
+            }
+            let received = tokio::time::timeout(Duration::from_secs(3), async {
+                link.receive(packets.buffer()).await
+            });
+            if !matches!(received.await, Ok(Ok(()))) {
+                break;
+            }
+        }
+    }
+    println!("{frames} frames, {uneven} uneven fragments, {mixed} mixed headers, at most {most} fragments");
+}

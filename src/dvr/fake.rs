@@ -50,6 +50,20 @@ pub enum Video {
     HugeFrame,
     /// Refuses to open.
     Refuse(u16),
+    /// Goes on past the time asked for, without end.
+    Endless,
+    /// The same, but the time of the frames stands still.
+    Frozen,
+    /// Goes on without end, and never sends a keyframe.
+    NoKeyframe,
+    /// After this many frames, sends a byte now and then, and never a whole frame.
+    Trickle(usize),
+    /// Sends each frame only after this long.
+    Slow(Duration),
+    /// Leaves out these many seconds after the first two, every time.
+    Gap(u64),
+    /// Many fragments of frames that are never whole, and then the end.
+    Crumbs,
 }
 
 pub struct Script {
@@ -114,6 +128,7 @@ pub fn quick() -> Timing {
         refused: Duration::from_secs(60),
         too_many_users: Duration::from_millis(300),
         ask_again: Duration::from_millis(60),
+        frame: Duration::from_secs(3),
         slot: Duration::from_millis(100),
         release: Duration::from_secs(60),
         paused: Duration::from_secs(60),
@@ -305,20 +320,32 @@ impl Fake {
             }
         }
 
+        if video == Video::Crumbs {
+            let crumbs: Vec<u8> = (0..6000)
+                .flat_map(|n| packet(0, 9, 1, n, b"x"))
+                .chain(end_marker())
+                .collect();
+            stream.write_all(&crumbs).await?;
+        }
+
         // Frame `n` of a recording is the same however it is reached.
         let Some((_, start, end)) = recording else {
             return stream.write_all(&end_marker()).await;
         };
         let skip = (from - start).whole_seconds().unsigned_abs() * FPS;
         let seconds = (to.min(end) - start).whole_seconds().unsigned_abs() - missing;
-        for n in skip..seconds * FPS {
+        let endless = matches!(video, Video::Endless | Video::Frozen | Video::NoKeyframe);
+        let until = if endless { u64::MAX } else { seconds * FPS };
+        for n in skip..until {
             let data = match pictures.len() {
+                0 if video == Video::NoKeyframe => h264::picture(n - n % FPS + 1, padding),
                 0 => h264::picture(n, padding),
                 len => pictures[usize::try_from(n).unwrap() % len].clone(),
             };
             let micros =
                 start.assume_utc().unix_timestamp().unsigned_abs() * 1_000_000 + KEYFRAME_OFFSET;
-            let frame = frame(n, micros + n * 1_000_000 / FPS, &data);
+            let shown = if video == Video::Frozen { skip } else { n };
+            let frame = frame(n, micros + shown * 1_000_000 / FPS, &data);
             let sent = usize::try_from(n - skip).unwrap();
             match video {
                 Video::DropAt(at) if at == sent => {
@@ -335,6 +362,17 @@ impl Fake {
                     }
                     return Ok(());
                 }
+                Video::Trickle(after) if after == sent => {
+                    for byte in packets(&frame) {
+                        self.send_video(&mut stream, &[byte]).await?;
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                }
+                Video::Slow(wait) => {
+                    tokio::time::sleep(wait).await;
+                    self.send_video(&mut stream, &packets(&frame)).await?;
+                }
+                Video::Gap(long) if (2 * FPS..(2 + long) * FPS).contains(&n) => {}
                 _ => self.send_video(&mut stream, &packets(&frame)).await?,
             }
         }

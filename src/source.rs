@@ -1,8 +1,10 @@
 //! Frames of one range of a recording, for playing or for saving.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use time::PrimitiveDateTime;
+use tokio::time::{timeout, Instant};
 
 use crate::dvr::clock::from_micros;
 use crate::dvr::{Channel, Dvr, DvrError, Frame, Playback, Slot, MAX_FRAME};
@@ -15,6 +17,43 @@ const REOPEN_BEFORE: time::Duration = time::Duration::seconds(2);
 const RATE_FRAMES: usize = 17;
 /// Used only for a recording too short to measure.
 const FALLBACK_RATE: u32 = 15;
+
+/// The DVR goes on for up to 0.99 s past the end asked for. What comes later than this
+/// was not asked for.
+const PAST_END: time::Duration = time::Duration::seconds(2);
+/// More than any camera sends: five times what these do, and eight times as many frames.
+const MOST_BYTES: u64 = 2_500_000; // a second
+const MOST_FRAMES: u64 = 120; // a second
+
+/// What is left of what reading a range may take, so that nothing that the DVR sends can
+/// keep it going for ever.
+struct Budget {
+    bytes: u64,
+    frames: u64,
+    /// Spent only while waiting for the DVR. It normally sends several times faster than
+    /// the video plays, so half as fast is a failure.
+    time: Duration,
+}
+
+impl Budget {
+    fn new(length: time::Duration, frame: Duration) -> Self {
+        let seconds = length.whole_seconds().unsigned_abs();
+        // Some more, for frames that are read again after a connection was lost.
+        let ample = seconds + 20;
+        Budget {
+            bytes: ample * MOST_BYTES,
+            frames: ample * MOST_FRAMES,
+            time: Duration::from_secs(seconds * 2) + frame * 2,
+        }
+    }
+
+    fn spend(&mut self, frame: &Frame) -> Result<(), DvrError> {
+        let bytes = self.bytes.checked_sub(frame.data.len() as u64);
+        let frames = self.frames.checked_sub(1);
+        (self.bytes, self.frames) = bytes.zip(frames).ok_or(DvrError::TooMuch)?;
+        Ok(())
+    }
+}
 
 /// Whose share of the DVR's playbacks to use.
 #[derive(Clone, Copy)]
@@ -31,6 +70,9 @@ pub struct Source {
     /// Where to open the DVR's recording next.
     next: PrimitiveDateTime,
     end: PrimitiveDateTime,
+    /// The end was reached.
+    ended: bool,
+    budget: Budget,
     /// The DVR's time of the last frame read, in microseconds.
     last: Option<u64>,
     /// Held while the DVR is being read, and given back during a long pause.
@@ -47,6 +89,8 @@ impl Source {
         end: PrimitiveDateTime,
     ) -> Self {
         Source {
+            budget: Budget::new(end - start, dvr.timing.frame),
+            ended: false,
             dvr,
             place,
             channel,
@@ -68,6 +112,21 @@ impl Source {
     /// The next frame, or `None` at the end. If the DVR drops the connection, tries
     /// once more from where it was.
     pub async fn frame(&mut self) -> Result<Option<Frame>, DvrError> {
+        if self.ended {
+            return Ok(None);
+        }
+        let started = Instant::now();
+        let limit = self.dvr.timing.frame.min(self.budget.time);
+        let result = timeout(limit, self.next_frame()).await;
+        self.budget.time = self.budget.time.saturating_sub(started.elapsed());
+        let frame = result.unwrap_or(Err(DvrError::Lost))?;
+        let last = self.end + PAST_END;
+        let late = |f: &Frame| from_micros(f.time).is_none_or(|t| t > last);
+        self.ended = frame.as_ref().is_none_or(late);
+        Ok(frame.filter(|_| !self.ended))
+    }
+
+    async fn next_frame(&mut self) -> Result<Option<Frame>, DvrError> {
         let mut retried = false;
         loop {
             match self.read().await {
@@ -86,7 +145,9 @@ impl Source {
 
     async fn read(&mut self) -> Result<Option<Frame>, DvrError> {
         if let Some(playback) = &mut self.open {
-            return playback.next_frame().await;
+            let frame = playback.next_frame().await?;
+            frame.iter().try_for_each(|f| self.budget.spend(f))?;
+            return Ok(frame);
         }
         let slot = match &mut self.slot {
             Some(slot) => slot,
@@ -101,6 +162,7 @@ impl Source {
         // every time, so the rest follow on exactly.
         loop {
             let frame = playback.next_frame().await?;
+            frame.iter().try_for_each(|f| self.budget.spend(f))?;
             let seen = |f: &Frame| self.last.is_some_and(|last| f.time <= last);
             if !frame.as_ref().is_some_and(seen) {
                 return Ok(frame);
@@ -126,6 +188,11 @@ impl Source {
 
 /// Reads enough frames to measure the frame rate, starting at a keyframe.
 pub async fn read_opening(source: &mut Source) -> Result<Vec<Frame>, DvrError> {
+    let opening = timeout(source.dvr.timing.frame, opening(source)).await;
+    opening.unwrap_or(Err(DvrError::Lost))
+}
+
+async fn opening(source: &mut Source) -> Result<Vec<Frame>, DvrError> {
     let (mut frames, mut bytes) = (Vec::new(), 0);
     while frames.len() < RATE_FRAMES && bytes < MAX_FRAME {
         let Some(frame) = source.frame().await? else {

@@ -65,6 +65,12 @@ pub struct Job {
     pub reached: Option<u64>,
     /// Breaks in the recording that were there both times it was read, by their time.
     pub breaks: Vec<u64>,
+    /// How much video those leave out of the parts that Proton has, in milliseconds.
+    #[serde(default)]
+    pub missing: u64,
+    /// The device that asked for it, by its public name.
+    #[serde(default)]
+    pub by: String,
     /// How often Proton listed something else under this name.
     pub mismatches: u32,
     /// Where the recording ended when last looked at, while it may be growing.
@@ -76,6 +82,21 @@ pub struct Job {
 }
 
 impl Job {
+    /// Whether all of this range is in it.
+    pub fn holds(&self, camera: u32, start: PrimitiveDateTime, end: PrimitiveDateTime) -> bool {
+        self.camera == camera && self.start <= start && end <= self.end
+    }
+
+    /// Forgets what was sent, so that all of it is sent anew. The name stays the same, so
+    /// Proton's tool skips a file that is still there.
+    pub fn start_over(&mut self, now: u64) {
+        self.files.clear();
+        self.reached = None;
+        self.breaks.clear();
+        self.missing = 0;
+        self.created = now;
+    }
+
     /// The name for its next file. `split` says whether there is more than one.
     pub fn file_name(&self, split: bool) -> String {
         let start = format_time(self.start).replace(':', "-").replace('T', "_");

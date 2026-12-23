@@ -15,9 +15,18 @@ use crate::dvr::tests::eventually;
 
 const NAME: &str = "2026-12-10_08-00-00_Front-door_0a1b2c3d.mp4";
 
+/// Enough of an MP4 for the fake to see what it is and count its pictures, in pieces.
 fn video(frames: u64) -> Vec<u8> {
+    let count = u32::try_from(frames).unwrap().to_be_bytes();
+    let head = [
+        &b"\0\0\0\x08ftypmoovstsz\0\0\0\0\0\0\0\0"[..],
+        &count,
+        b"mdat",
+    ]
+    .concat();
     let pictures = (0..frames).map(|n| Bytes::from(picture(n, 0)));
-    pictures.flat_map(|p| [length(&p), p].concat()).collect()
+    let pieces = std::iter::once(Bytes::from(head)).chain(pictures);
+    pieces.flat_map(|p| [length(&p), p].concat()).collect()
 }
 
 fn whole(name: &str) -> Vec<u8> {
@@ -42,7 +51,7 @@ async fn ask(proton: &FakeProton, token: &str, request: &str, body: &[u8]) -> (u
 }
 
 async fn save(proton: &FakeProton, name: &str) -> Value {
-    let (status, answer) = ask(proton, TOKEN, "POST /save?rate=15", &whole(name)).await;
+    let (status, answer) = ask(proton, TOKEN, "POST /save", &whole(name)).await;
     assert_eq!(status, 200);
     proton.assert_clean().await;
     answer
@@ -129,7 +138,7 @@ async fn nothing_is_left_when_the_viewer_goes_away() {
     for (body, uploading) in [(half, false), (&all[..], true)] {
         proton.uploads(&["hang"]);
         let mut stream = TcpStream::connect(&proton.host).await.unwrap();
-        let head = head(TOKEN, "POST /save?rate=15", all.len());
+        let head = head(TOKEN, "POST /save", all.len());
         stream.write_all(head.as_bytes()).await.unwrap();
         stream.write_all(body).await.unwrap();
         eventually("the file is being made", || !proton.spool_is_empty()).await;
@@ -149,10 +158,10 @@ async fn nothing_is_left_when_the_viewer_goes_away() {
 #[tokio::test]
 async fn video_that_was_cut_short_is_never_uploaded() {
     let proton = FakeProton::start("short").await;
-    let answer = ask(&proton, TOKEN, "POST /save?rate=15", &video(30)).await;
+    let answer = ask(&proton, TOKEN, "POST /save", &video(30)).await;
     assert_eq!(answer, (200, json!({"problem": "short"})));
     let hostile = [&video(3)[..], &ending("../../session/x.mp4")].concat();
-    let answer = ask(&proton, TOKEN, "POST /save?rate=15", &hostile).await;
+    let answer = ask(&proton, TOKEN, "POST /save", &hostile).await;
     assert_eq!(answer.1, json!({"problem": "short"}));
     let junk = [
         &length(&Bytes::from(vec![9; 5000]))[..],
@@ -160,7 +169,7 @@ async fn video_that_was_cut_short_is_never_uploaded() {
         &ending(NAME),
     ]
     .concat();
-    let answer = ask(&proton, TOKEN, "POST /save?rate=15", &junk).await;
+    let answer = ask(&proton, TOKEN, "POST /save", &junk).await;
     assert_eq!(answer.1, json!({"problem": "processing"}));
     assert_eq!(proton.count("upload"), 0);
     proton.assert_clean().await;
@@ -171,19 +180,13 @@ async fn nothing_works_without_the_token() {
     let proton = FakeProton::start("token").await;
     let longer = format!("{TOKEN}x");
     for token in ["", "wrong", &TOKEN[1..], &longer] {
-        for request in ["GET /status", "POST /save?rate=15", "GET /", "GET /nowhere"] {
+        for request in ["GET /status", "POST /save", "GET /", "GET /nowhere"] {
             let answer = ask(&proton, token, request, b"").await;
             assert_eq!(answer, (401, Value::Null), "{request}");
         }
     }
     assert_eq!(proton.state(), json!({}), "the tool was never run");
-    for (request, status) in [
-        ("GET /nowhere", 404),
-        ("GET /save?rate=15", 405),
-        ("POST /save", 400),
-        ("POST /save?rate=0", 400),
-        ("POST /save?rate=15&x=1", 400),
-    ] {
+    for (request, status) in [("GET /nowhere", 404), ("GET /save", 405)] {
         assert_eq!(
             ask(&proton, TOKEN, request, b"").await.0,
             status,

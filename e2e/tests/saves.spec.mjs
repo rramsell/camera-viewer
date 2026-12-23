@@ -31,11 +31,39 @@ test('saving a recording, from the button to Admin', async ({ page, open, server
   await expect(job(page)).toContainText('Front door');
   await expect(job(page)).toContainText('Dec 10, 2026, 8:00:00 AM to 8:01:00 AM');
   await expect(job(page).locator('.state')).toHaveText('Saved');
-  await expect(job(page).locator('button')).toHaveCount(0);
+  await expect(job(page).locator('button')).toHaveText(['Save again']);
   await expect(page.locator('.proton')).toHaveAttribute('data-state', 'connected');
   await expect(page.locator('#admin')).toContainText('the only copy is on the recorder');
   await accessible(page);
   expect(await whole(page), 'nothing sticks out').toBe(true);
+});
+
+test('a save with gaps says so, and can be sent again', async ({ page, open, server }) => {
+  await server.tell({ video: 'gap' });
+  await open('/admin');
+  await page.evaluate(() => fetch('/api/saves', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ camera: 1, start: '2026-12-10T08:00:00', end: '2026-12-10T08:01:00' }) }));
+  await expect(job(page)).toHaveAttribute('data-look', 'trouble', TIMEOUT);
+  await job(page).getByText('Retry').click();
+  await expect(job(page).locator('.state')).toHaveText('Saved, with gaps. The recorder has no video for about 5 s of it.', TIMEOUT);
+  await accessible(page);
+  expect(await whole(page), 'nothing sticks out').toBe(true);
+  const { files } = await server.tell({ video: 'normal' });
+  await job(page).getByText('Save again').click();
+  // The fake still has the shorter file under this name, and nothing is overwritten.
+  await expect(job(page).locator('.state')).toContainText('Proton doesn’t list the whole file', TIMEOUT);
+  expect((await server.tell()).files).toEqual(files);
+});
+
+test('a save within one that is waiting is refused in words @once', async ({ page, open, server }) => {
+  await server.tell({ uploads: ['network'] });
+  await open(PLAY);
+  await playing(page);
+  await page.click('#save');
+  await expect(state(page)).toContainText('Trying again', TIMEOUT);
+  await page.click('#trim');
+  await slide(page, '#trim-to', 20);
+  await page.click('#trim-save');
+  await expect(page.locator('#toast')).toHaveText('This is part of a longer save that is still waiting');
 });
 
 test('trimming', async ({ page, open, server }) => {

@@ -31,7 +31,7 @@ struct Command {
     /// `normal`, `slow`, `refuse` or `silent`.
     search: Option<String>,
     refused_days: Option<Vec<String>>,
-    /// `normal`, `refuse`, `stall`, `stall_later` or `huge`.
+    /// `normal`, `refuse`, `stall`, `stall_later`, `huge` or `gap`.
     video: Option<String>,
     login_ack: Option<u16>,
     /// Signs every device out.
@@ -73,7 +73,7 @@ async fn e2e_server() {
     let proton = FakeProton::start("e2e").await;
     let uploader = std::env::var("E2E_NO_UPLOADER").is_err();
     let dir = std::env::temp_dir().join(format!("cv-e2e-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(dir.join("spool")).unwrap();
     let cfg = Arc::new(Config::from_lookup(|key| match key {
         "DVR_HOST" | "TLS_HOSTS" => Some("127.0.0.1".into()),
         "DVR_PORT" => Some(fake.port.to_string()),
@@ -85,6 +85,7 @@ async fn e2e_server() {
         "PORT" => Some("0".into()),
         "DATA_DIR" => dir.to_str().map(Into::into),
         "UPLOADER" => Some(proton.host.clone()),
+        "SPOOL_DIR" => dir.join("spool").to_str().map(Into::into),
         "UPLOADER_TOKEN" if uploader => Some(fake::TOKEN.into()),
         _ => None,
     }));
@@ -152,6 +153,7 @@ async fn e2e_server() {
                 Some("refuse") => s.video = Video::Refuse(9),
                 Some("stall") => s.video = Video::StallAfter(0),
                 Some("stall_later") => s.video = Video::StallAfter(60),
+                Some("gap") => s.video = Video::Gap(5),
                 Some("huge") => s.video = Video::HugeFrame,
                 Some(other) => panic!("unknown video mode {other}"),
             }

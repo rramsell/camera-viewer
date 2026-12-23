@@ -1,6 +1,6 @@
 //! `camera-viewer uploader`: the only part that can use the Proton account. It runs in a
-//! container of its own, takes video from the viewer over a private network, and keeps
-//! it in memory just long enough to upload it.
+//! container of its own, takes finished files from the viewer over a private network,
+//! and keeps each in memory just long enough to upload it.
 
 pub mod cli;
 pub mod framing;
@@ -11,8 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::rejection::QueryRejection;
-use axum::extract::{DefaultBodyLimit, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
@@ -26,17 +25,15 @@ use tokio::time::{timeout, Instant};
 
 use crate::auth::same_secret;
 use crate::problem::{Problem, Proton};
-use crate::replay::even_times;
-use crate::stream::FAST_PROBE;
+use crate::spool::{empty, Spool};
 use cli::{Cli, Limits};
 use framing::Unframer;
 
 pub const PORT: u16 = 47655;
 /// Shorter tokens are treated as none. `just setup` makes one of 64.
 pub const MIN_TOKEN: usize = 32;
-/// The viewer pauses this long at most while the DVR has trouble.
+/// The viewer has the whole file before it starts to send it.
 const BODY_WAIT: Duration = Duration::from_secs(60);
-const FFMPEG_WAIT: Duration = Duration::from_secs(60);
 /// A save that was cancelled may take a moment to clear up.
 const TURN_WAIT: Duration = Duration::from_secs(5);
 /// How long an answer about the session is believed. Being signed out is asked about
@@ -52,13 +49,6 @@ pub struct Uploader {
     proton: Mutex<(Proton, Option<Instant>)>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Save {
-    /// Frames a second.
-    rate: u32,
-}
-
 #[derive(Serialize, Deserialize)]
 pub struct Status {
     pub proton: Proton,
@@ -70,44 +60,6 @@ pub struct Status {
 pub enum Answer {
     Saved(u64),
     Problem(Problem),
-}
-
-/// Empties the spool when dropped, however a save ends.
-struct Spool<'a>(&'a Path);
-
-impl<'a> Spool<'a> {
-    fn new(dir: &'a Path) -> Self {
-        empty(dir);
-        Spool(dir)
-    }
-}
-
-impl Drop for Spool<'_> {
-    fn drop(&mut self) {
-        if empty(self.0) {
-            return;
-        }
-        // On Windows a program that is being killed can hold on to its file.
-        let dir = self.0.to_path_buf();
-        std::thread::spawn(move || {
-            for _ in 0..50 {
-                std::thread::sleep(Duration::from_millis(100));
-                if empty(&dir) {
-                    return;
-                }
-            }
-            eprintln!("could not empty the spool");
-        });
-    }
-}
-
-/// Deletes the files in a folder. Returns whether none are left.
-fn empty(dir: &Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
-    };
-    let gone = entries.flatten().map(|e| std::fs::remove_file(e.path()));
-    gone.filter(Result::is_err).count() == 0
 }
 
 impl Uploader {
@@ -149,11 +101,11 @@ impl Uploader {
         now
     }
 
-    async fn save(&self, rate: u32, body: Body) -> Result<u64, Problem> {
+    async fn save(&self, body: Body) -> Result<u64, Problem> {
         let turn = timeout(TURN_WAIT, self.turn.lock()).await;
         let _turn = turn.map_err(|_| Problem::Busy)?;
         let spool = Spool::new(&self.spool);
-        let (file, size) = self.make_file(spool.0, rate, body).await?;
+        let (file, size) = self.receive(spool.0, body).await?;
         let result = self.cli.save(&file, size).await;
         match result {
             Ok(()) => self.note(Proton::Connected),
@@ -163,72 +115,44 @@ impl Uploader {
         result.map(|()| size)
     }
 
-    /// Turns the video into an ordinary MP4 as it arrives, and gives it its name.
-    async fn make_file(
-        &self,
-        dir: &Path,
-        rate: u32,
-        body: Body,
-    ) -> Result<(PathBuf, u64), Problem> {
-        let unnamed = dir.join("video.mp4");
+    /// Keeps the file as it arrives, and gives it its name once it is whole. Nothing
+    /// here reads the video in it: that is done where there is no session to steal.
+    async fn receive(&self, dir: &Path, body: Body) -> Result<(PathBuf, u64), Problem> {
         let failed = |what: String| {
-            eprintln!("could not make a file: {what}");
+            eprintln!("could not keep a file: {what}");
             Problem::Processing
         };
-        let mut ffmpeg = Command::new("ffmpeg")
-            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "h264"])
-            .args(["-framerate", &rate.to_string()])
-            .args(FAST_PROBE)
-            .args(["-i", "pipe:0", "-an", "-c:v", "copy"])
-            .args(["-bsf:v", &even_times(rate)])
-            // The same video must always make the same file, so that Proton's tool can
-            // tell that it is already there.
-            .args(["-fflags", "+bitexact", "-movflags", "+faststart"])
-            .args(["-f", "mp4"])
-            .arg(&unnamed)
-            // The tool's token and session are none of ffmpeg's business.
-            .env_remove("UPLOADER_TOKEN")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| failed(format!("cannot start ffmpeg: {e}")))?;
-        let mut stdin = ffmpeg
-            .stdin
-            .take()
-            .ok_or_else(|| failed("ffmpeg has no input".into()))?;
+        let unnamed = dir.join("video.mp4");
+        let file = tokio::fs::File::create(&unnamed).await;
+        let mut file = file.map_err(|e| failed(e.to_string()))?;
 
         let mut unframer = Unframer::default();
         let mut body = body.into_data_stream();
-        let mut video = Vec::new();
+        let (mut video, mut size) = (Vec::new(), 0);
         while let Some(data) = timeout(BODY_WAIT, body.next())
             .await
             .map_err(|_| Problem::Timeout)?
         {
-            // The viewer went away, or gave up on the DVR.
+            // The viewer went away.
             let data = data.map_err(|_| Problem::Short)?;
             unframer
                 .take(data, &mut video)
                 .map_err(|e| failed(e.into()))?;
             for piece in video.drain(..) {
-                let written = timeout(FFMPEG_WAIT, stdin.write_all(&piece)).await;
-                written
-                    .map_err(|_| Problem::Timeout)?
-                    .map_err(|e| failed(format!("ffmpeg stopped reading: {e}")))?;
+                if size == 0 && piece.get(4..8) != Some(b"ftyp") {
+                    return Err(failed("it is not an MP4".into()));
+                }
+                size += piece.len() as u64;
+                let written = file.write_all(&piece).await;
+                written.map_err(|e| failed(e.to_string()))?;
             }
         }
         let name = unframer.name().ok_or(Problem::Short)?;
-        drop(stdin);
-        let status = timeout(FFMPEG_WAIT, ffmpeg.wait()).await;
-        let status = status.map_err(|_| Problem::Timeout)?;
-        if !status.is_ok_and(|s| s.success()) {
-            return Err(failed("ffmpeg failed".into()));
-        }
+        file.flush().await.map_err(|e| failed(e.to_string()))?;
+        drop(file.into_std().await);
         let file = dir.join(name);
         std::fs::rename(&unnamed, &file).map_err(|e| failed(e.to_string()))?;
-        let size = std::fs::metadata(&file).map_err(|e| failed(e.to_string()))?;
-        Ok((file, size.len()))
+        Ok((file, size))
     }
 }
 
@@ -250,16 +174,9 @@ async fn status(State(uploader): State<Arc<Uploader>>) -> Json<Status> {
 }
 
 /// All of a save happens in here, so if the viewer cancels it or goes away, dropping
-/// this kills ffmpeg or Proton's tool and empties the spool.
-async fn save(
-    State(uploader): State<Arc<Uploader>>,
-    query: Result<Query<Save>, QueryRejection>,
-    body: Body,
-) -> Response {
-    let Some(rate) = query.ok().map(|q| q.rate).filter(|r| (1..=120).contains(r)) else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
-    let answer = match uploader.save(rate, body).await {
+/// this kills Proton's tool and empties the spool.
+async fn save(State(uploader): State<Arc<Uploader>>, body: Body) -> Response {
+    let answer = match uploader.save(body).await {
         Ok(size) => Answer::Saved(size),
         Err(problem) => Answer::Problem(problem),
     };

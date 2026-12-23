@@ -56,16 +56,18 @@ export function createSaves() {
       try {
         const job = await post('/api/saves', { camera, start: format(start), end: format(end) });
         if (job.error === 'signed_out') toast('Proton Drive is signed out. Admin says how to connect it.');
-        else if (job.state === 'saved') toast('Already saved');
+        else if (job.state === 'saved') toast('Already saved. Admin can send it again.');
         return job;
       } catch (e) {
         toast(refusal(e.code));
+        if (e.code === 'not_saved') load();
         return null;
       }
     },
     async act(id, what) {
       try { await post(`/api/saves/${id}/${what}`); return true; } catch (e) {
         toast(refusal(e.code));
+        if (e.code === 'not_saved') load();
         return false;
       }
     },

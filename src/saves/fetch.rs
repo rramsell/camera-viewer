@@ -1,41 +1,49 @@
-//! Reads a job's video from the DVR and hands it to the uploader, without ever holding
-//! more than a few frames.
+//! Reads a job's video from the DVR, makes files of it in memory, and hands those to the
+//! uploader.
 
 use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request};
-use bytes::Bytes;
+use bytes::BytesMut;
 use futures_util::future::BoxFuture;
 use futures_util::{stream, FutureExt};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use serde::de::DeserializeOwned;
 use time::{OffsetDateTime, PrimitiveDateTime};
+use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
 use tokio::time::timeout;
 
+use super::film::Film;
 use super::job::Job;
 use super::{Courier, Report, Reporter, MAX_LENGTH};
 use crate::dvr::clock::from_micros;
 use crate::dvr::{Channel, Dvr, Frame, Recording};
 use crate::problem::{Problem, Proton};
 use crate::source::{frame_rate, read_opening, Place, Source};
+use crate::spool::{empty, Spool};
 use crate::uploader::framing::{ending, length, MAX_PART};
 use crate::uploader::{Answer, Status};
 
 /// A part ends at the first keyframe after this much. They come once a second, so the
 /// rest is ample.
 const SPLIT_AT: usize = MAX_PART - (16 << 20);
+/// The longest save takes two at what the cameras send now. This is enough at five times
+/// as much.
+const MAX_PARTS: usize = 10;
 /// The DVR starts at a keyframe within a second of the time asked for, and goes on for
 /// most of a second past the end. Measured in 12 playbacks; see the protocol notes.
 const LATE_START: time::Duration = time::Duration::seconds(2);
 const EARLY_END: time::Duration = time::Duration::seconds(1);
 /// Frames are at most 100 ms apart. A longer time than this means some are missing.
 const BREAK: u64 = 2_000_000;
+/// A file is handed over in pieces of this size.
+const PIECE: usize = 64 << 10;
 const CONNECT: Duration = Duration::from_secs(5);
 const STATUS: Duration = Duration::from_secs(4 * 60);
 /// More than the uploader allows itself for the largest part.
@@ -48,6 +56,8 @@ pub struct Fetcher {
     pub token: String,
     /// More than `SPLIT_AT` only in tests that need no split.
     pub split_at: usize,
+    /// A folder in memory for the file being made.
+    spool: PathBuf,
 }
 
 /// What one part turned out to be.
@@ -55,24 +65,22 @@ struct Part {
     name: String,
     /// The time of its last frame.
     reached: u64,
+    /// What breaks in the recording leave out of it, in milliseconds.
+    missing: u64,
     /// The recording goes on after it.
     more: bool,
 }
 
-/// What came of reading a part.
-enum Fed {
-    Done(Part),
-    /// The uploader stopped listening. Its answer says why.
-    Refused,
-}
-
 impl Fetcher {
-    pub fn new(dvr: Arc<Dvr>, uploader: &str, token: &str) -> Self {
+    pub fn new(dvr: Arc<Dvr>, uploader: &str, token: &str, spool: &Path) -> Self {
+        // In case an earlier run was killed.
+        empty(spool);
         Fetcher {
             dvr,
             uploader: uploader.to_string(),
             token: token.to_string(),
             split_at: SPLIT_AT,
+            spool: spool.to_path_buf(),
         }
     }
 
@@ -133,12 +141,17 @@ impl Fetcher {
         }
         self.settle(&mut job, report).await?;
         loop {
+            if job.files.len() >= MAX_PARTS {
+                return Err(Problem::TooMuch);
+            }
             let part = self.send_part(&job, report).await?;
             job.reached = Some(part.reached);
+            job.missing += part.missing;
             job.files.push(part.name.clone());
             report(Report::Sent {
                 file: part.name,
                 reached: part.reached,
+                missing: part.missing,
             });
             if !part.more {
                 return Ok(());
@@ -180,40 +193,26 @@ impl Fetcher {
             return Err(Problem::Short);
         }
 
-        let path = format!("/save?rate={}", frame_rate(&opening));
-        let (pieces, taken) = mpsc::channel(8);
-        let body = Body::from_stream(stream::unfold(taken, async |mut taken| {
-            Some((taken.recv().await?, taken))
-        }));
-        let feed = async {
-            let fed = self.feed(job, opening, source, &pieces, report).await;
-            if fed.is_err() {
-                // Breaks the connection, so the uploader cannot take this for the end.
-                let _ = pieces.send(Err(io::ErrorKind::Interrupted.into())).await;
-            }
-            drop(pieces);
-            fed
-        };
-        let answer = self.ask::<Answer>(Method::POST, &path, body, UPLOAD);
-        let (fed, answer) = tokio::join!(feed, answer);
-        match (fed?, answer?) {
-            (Fed::Done(part), Answer::Saved(_)) => Ok(part),
-            (_, Answer::Problem(p)) => Err(p),
-            (Fed::Refused, Answer::Saved(_)) => Err(Problem::Uploader),
-        }
+        let spool = Spool::new(&self.spool);
+        let film = Film::start(spool.0, frame_rate(&opening))?;
+        // The DVR is let go before the upload begins.
+        let (part, file) = self.make_file(job, opening, source, film, report).await?;
+        report(Report::Uploading);
+        self.upload(&file, &part.name).await?;
+        Ok(part)
     }
 
-    /// Sends one part, and its name only once all of it was there.
-    async fn feed(
+    /// Makes the file of one part.
+    async fn make_file(
         &self,
         job: &Job,
         opening: Vec<Frame>,
         mut source: Source,
-        pieces: &mpsc::Sender<io::Result<Bytes>>,
+        mut film: Film,
         report: Reporter<'_>,
-    ) -> Result<Fed, Problem> {
+    ) -> Result<(Part, PathBuf), Problem> {
         let mut opening = opening.into_iter();
-        let (mut bytes, mut reached) = (0, job.reached);
+        let (mut bytes, mut missing, mut reached) = (0, 0, job.reached);
         let more = loop {
             let frame = match opening.next() {
                 Some(frame) => frame,
@@ -226,34 +225,66 @@ impl Fetcher {
                 break true;
             }
             let gap = reached.map_or(0, |last| frame.time.saturating_sub(last));
-            if gap > BREAK && !job.breaks.contains(&frame.time) {
-                // If it is there again next time, that is how the recording is.
-                report(Report::Break(frame.time));
-                return Err(Problem::Short);
+            if gap > BREAK {
+                if !job.breaks.contains(&frame.time) {
+                    // If it is there again next time, that is how the recording is.
+                    report(Report::Break(frame.time));
+                    return Err(Problem::Short);
+                }
+                missing += gap / 1000;
             }
             reached = Some(frame.time);
             bytes += frame.data.len();
-            for piece in [length(&frame.data), frame.data] {
-                if pieces.send(Ok(piece)).await.is_err() {
-                    return Ok(Fed::Refused);
-                }
-            }
+            film.add(&frame.data).await?;
         };
         let reached = reached.ok_or(Problem::Short)?;
         let ends = from_micros(reached).ok_or(Problem::DvrFailed)?;
         if !more && ends < job.end - EARLY_END {
             return Err(Problem::Short);
         }
-        let name = job.file_name(more);
-        report(Report::Uploading);
-        if pieces.send(Ok(ending(&name))).await.is_err() {
-            return Ok(Fed::Refused);
+        let length = (job.end - job.start).whole_milliseconds().unsigned_abs();
+        if u128::from(job.missing + missing) * 2 > length {
+            // Hardly worth calling saved. The DVR may do better another time.
+            return Err(Problem::Short);
         }
-        Ok(Fed::Done(Part {
-            name,
+        let part = Part {
+            name: job.file_name(more),
             reached,
+            missing,
             more,
-        }))
+        };
+        Ok((part, film.finish().await?))
+    }
+
+    async fn upload(&self, file: &Path, name: &str) -> Result<(), Problem> {
+        let file = tokio::fs::File::open(file).await.map_err(|e| {
+            eprintln!("could not read the file: {e}");
+            Problem::Processing
+        })?;
+        // If reading fails the connection breaks, so the uploader cannot take what it has
+        // for all of it.
+        let end = ending(name);
+        let pieces = stream::try_unfold(Some(file), move |file| {
+            let end = end.clone();
+            async move {
+                let Some(mut file) = file else {
+                    return Ok::<_, io::Error>(None);
+                };
+                let mut piece = BytesMut::with_capacity(PIECE);
+                if file.read_buf(&mut piece).await? == 0 {
+                    return Ok(Some((end, None)));
+                }
+                let piece = piece.freeze();
+                let piece = [length(&piece), piece].concat();
+                Ok(Some((piece.into(), Some(file))))
+            }
+        });
+        let body = Body::from_stream(pieces);
+        let answer = self.ask::<Answer>(Method::POST, "/save", body, UPLOAD);
+        match answer.await? {
+            Answer::Saved(_) => Ok(()),
+            Answer::Problem(p) => Err(p),
+        }
     }
 }
 

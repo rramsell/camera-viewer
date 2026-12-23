@@ -228,6 +228,7 @@ fn joined(data: &[u8], random: &mut Random) -> (Vec<Bytes>, bool) {
         while let Some(p) = decoder.next_packet() {
             match p {
                 Packet::End => ended = true,
+                Packet::Other => {}
                 Packet::Fragment(f) => out.extend(assembler.add(&f).ok().flatten()),
             }
         }
@@ -257,9 +258,9 @@ fn packets_are_joined_however_they_arrive() {
 #[test]
 fn fragments_out_of_order_repeated_or_abandoned() {
     let mut a = Assembler::default();
-    let mut add = |frame_size, count, index, payload: &'static [u8]| {
+    let mut add = |frame, count, index, payload: &'static [u8]| {
         a.add(&Fragment {
-            frame_size,
+            frame,
             count,
             index,
             payload: Bytes::from_static(payload),
@@ -272,7 +273,7 @@ fn fragments_out_of_order_repeated_or_abandoned() {
     assert_eq!(add(9, 3, 3, b"x"), None, "no such place");
     assert_eq!(add(9, 3, 1, b"b").unwrap(), "abc");
 
-    // A new first fragment, size or count abandons the frame in progress.
+    // A new first fragment, frame or count abandons the frame in progress.
     assert_eq!(add(9, 3, 0, b"old"), None);
     assert_eq!(add(9, 3, 0, b"new"), None);
     assert_eq!(add(9, 3, 1, b"-"), None);
@@ -286,10 +287,10 @@ fn fragments_out_of_order_repeated_or_abandoned() {
 fn a_frame_cannot_grow_past_the_limit() {
     let payload = Bytes::from(vec![0; 65_535]);
     let mut a = Assembler::default();
-    let failed_at = (0..u16::MAX).find(|&index| {
+    let failed_at = (0..MAX_FRAGMENTS).find(|&index| {
         let f = Fragment {
-            frame_size: 10,
-            count: u16::MAX,
+            frame: 10,
+            count: MAX_FRAGMENTS,
             index,
             payload: payload.clone(),
         };
@@ -297,6 +298,27 @@ fn a_frame_cannot_grow_past_the_limit() {
     });
     assert_eq!(usize::from(failed_at.unwrap()), MAX_FRAME / 65_535);
     assert_eq!(a.bytes, 0);
+}
+
+#[test]
+fn a_frame_cannot_claim_more_fragments_than_fit_in_one() {
+    let (mut a, payload) = (Assembler::default(), Bytes::from_static(b"x"));
+    let mut add = |count, index| {
+        let payload = payload.clone();
+        a.add(&Fragment {
+            frame: 1,
+            count,
+            index,
+            payload,
+        })
+    };
+    assert!(add(MAX_FRAGMENTS, 0).is_ok());
+    for count in [MAX_FRAGMENTS + 1, u16::MAX] {
+        assert!(add(count, 0).is_err(), "{count}");
+    }
+    // Nor does the claim alone take any memory.
+    add(MAX_FRAGMENTS, MAX_FRAGMENTS - 1).unwrap();
+    assert_eq!((a.parts.len(), a.bytes), (1, 1));
 }
 
 #[test]
