@@ -1,3 +1,4 @@
+import { availableParallelism } from 'node:os';
 import { defineConfig } from '@playwright/test';
 
 const sizes = { small: [360, 800], phone: [390, 844], sideways: [844, 390], wide: [1280, 800] };
@@ -22,7 +23,7 @@ export default defineConfig({
   forbidOnly: true,
   retries: 0,
   // Each has its own server, browser page and ffmpeg.
-  workers: 6,
+  workers: Math.max(2, Math.min(10, Math.floor(availableParallelism() * 0.6))),
   timeout: 45_000,
   expect: { timeout: 10_000 },
   reporter: 'list',

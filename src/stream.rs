@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -11,8 +11,10 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::ChildStderr;
 use tokio::sync::broadcast::error::RecvError;
+use tokio::task::JoinHandle;
 
 use crate::config::{Config, Quality};
+use crate::pages::one_line;
 use crate::{auth, AppState};
 
 /// Skips ffmpeg's multi-second stream analysis so video starts sooner.
@@ -58,17 +60,26 @@ pub fn redact(text: &str, cfg: &Config) -> String {
 }
 
 /// Copies ffmpeg's stderr to the log line by line, prefixed and redacted. Reads
-/// until ffmpeg closes it, so ffmpeg never fails writing to a closed pipe.
-pub fn log_stderr(stderr: ChildStderr, prefix: String, cfg: Arc<Config>) {
+/// until ffmpeg closes it, so ffmpeg never fails writing to a closed pipe. Ends with
+/// the last few lines.
+pub fn log_stderr(stderr: ChildStderr, prefix: String, cfg: Arc<Config>) -> JoinHandle<String> {
     tokio::spawn(async move {
         let mut reader = BufReader::new(stderr);
         let mut line = Vec::new();
+        let mut last = VecDeque::new();
         while matches!(reader.read_until(b'\n', &mut line).await, Ok(n) if n > 0) {
             let text = String::from_utf8_lossy(&line);
-            eprintln!("{prefix}: ffmpeg: {}", redact(text.trim_end(), &cfg));
+            // Some of it was sent by the DVR.
+            let text = one_line(&redact(text.trim_end(), &cfg));
+            eprintln!("{prefix}: ffmpeg: {text}");
+            last.push_back(text);
+            if last.len() > 3 {
+                last.pop_front();
+            }
             line.clear();
         }
-    });
+        Vec::from(last).join("; ")
+    })
 }
 
 fn percent_encode(s: &str) -> String {

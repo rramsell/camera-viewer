@@ -169,4 +169,24 @@ mod tests {
         assert_ne!(renewed, pem(&["localhost", "127.0.0.1"], now));
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    #[tokio::test]
+    async fn connections_past_the_limit_are_closed_until_one_ends() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let limited = Limited(Arc::new(Semaphore::new(2)));
+        let accept = async || {
+            let _client = TcpStream::connect(address).await.unwrap();
+            let (server, _) = listener.accept().await.unwrap();
+            limited
+                .accept(server, ())
+                .await
+                .map(|(counted, ())| counted)
+        };
+        let first = accept().await.unwrap();
+        let _second = accept().await.unwrap();
+        assert!(accept().await.is_err());
+        drop(first);
+        assert!(accept().await.is_ok());
+    }
 }

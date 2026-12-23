@@ -54,6 +54,12 @@ check:
     cargo build --quiet --example fake_proton
     cargo test --quiet
 
+# Look for known problems and unexpected licences in the dependencies (requires cargo-audit and cargo-deny)
+audit:
+    cargo audit --deny warnings
+    cargo deny check
+    npm --prefix e2e audit
+
 # Test the pages in a browser, against a fake DVR (also requires Node 22)
 e2e:
     npm --prefix e2e ci --no-audit --no-fund

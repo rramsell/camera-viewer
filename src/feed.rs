@@ -16,6 +16,7 @@ use bytes::Bytes;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 use tokio::sync::{broadcast, Notify};
+use tokio::task::JoinHandle;
 
 use crate::config::{Config, Quality};
 use crate::health::Running;
@@ -347,8 +348,8 @@ async fn run(feeds: Arc<Feeds>, key: Key, feed: Arc<Feed>) {
     let (cam, quality) = key;
     let label = quality.label();
     let started = Instant::now();
-    let (reason, status) = match spawn_ffmpeg(&feeds, cam, quality) {
-        Ok(mut child) => {
+    let (reason, status, said) = match spawn_ffmpeg(&feeds, cam, quality) {
+        Ok((mut child, errors)) => {
             let _counted = Running::new();
             let reason = pump(&mut child, &feed).await;
             let _ = child.start_kill();
@@ -356,9 +357,15 @@ async fn run(feeds: Arc<Feeds>, key: Key, feed: Arc<Feed>) {
                 .wait()
                 .await
                 .map_or_else(|_| String::new(), |s| s.to_string());
-            (reason, status)
+            // It ends with ffmpeg, but nothing should wait if it does not.
+            let said = tokio::time::timeout(Duration::from_secs(1), errors).await;
+            let said = said.ok().and_then(Result::ok).unwrap_or_default();
+            (reason, status, said)
         }
-        Err(e) => (Some(format!("failed to start ffmpeg: {e}")), String::new()),
+        Err(e) => {
+            let reason = format!("failed to start ffmpeg: {e}");
+            (Some(reason), String::new(), String::new())
+        }
     };
     // Being told to stop is not trouble.
     let asked = reason.is_none();
@@ -372,7 +379,10 @@ async fn run(feeds: Arc<Feeds>, key: Key, feed: Arc<Feed>) {
     feeds.note(
         cam,
         &feed,
-        (!asked).then(|| format!("{reason} (ffmpeg {status})")),
+        (!asked).then(|| match said.as_str() {
+            "" => format!("{reason} (ffmpeg {status})"),
+            said => format!("{reason}: {said}"),
+        }),
     );
     feeds.remove(key, &feed);
     feed.close();
@@ -391,7 +401,11 @@ fn rtsp_input(cfg: &Config, cam: u32, quality: Quality) -> Vec<String> {
     args
 }
 
-fn spawn_ffmpeg(feeds: &Feeds, cam: u32, quality: Quality) -> std::io::Result<Child> {
+fn spawn_ffmpeg(
+    feeds: &Feeds,
+    cam: u32,
+    quality: Quality,
+) -> std::io::Result<(Child, JoinHandle<String>)> {
     let cfg = &feeds.cfg;
     let input = (feeds.input)(cfg, cam, quality);
     let mut args = vec!["-hide_banner", "-loglevel", "error"];
@@ -415,14 +429,9 @@ fn spawn_ffmpeg(feeds: &Feeds, cam: u32, quality: Quality) -> std::io::Result<Ch
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
-    if let Some(stderr) = child.stderr.take() {
-        log_stderr(
-            stderr,
-            format!("camera {cam} ({})", quality.label()),
-            cfg.clone(),
-        );
-    }
-    Ok(child)
+    let stderr = child.stderr.take().ok_or(std::io::ErrorKind::BrokenPipe)?;
+    let prefix = format!("camera {cam} ({})", quality.label());
+    Ok((child, log_stderr(stderr, prefix, cfg.clone())))
 }
 
 /// Reads ffmpeg's output into the feed. Returns why that failed, or `None` once told to

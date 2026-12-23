@@ -262,6 +262,27 @@ mod tests {
         assert_eq!(embedded, files);
     }
 
+    /// Names and errors come from outside, so scripts may only add them as text.
+    #[test]
+    fn no_script_turns_text_into_markup_or_code() {
+        for (name, content) in STATICS.iter().filter(|(name, _)| name.ends_with(".js")) {
+            for way in [
+                "innerHTML",
+                "outerHTML",
+                "insertAdjacentHTML",
+                "document.write",
+                "createContextualFragment",
+                "DOMParser",
+                "setHTML",
+                "srcdoc",
+                "eval(",
+                "new Function",
+            ] {
+                assert!(!content.contains(way), "{way} in {name}");
+            }
+        }
+    }
+
     #[test]
     fn camera_names_cannot_end_the_config_block() {
         let cfg = Config::from_lookup(|k| match k {

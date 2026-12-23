@@ -120,9 +120,11 @@ async fn looking_at_health_starts_nothing() {
     let started = Arc::new(AtomicUsize::new(0));
     let count = started.clone();
     let site = Site::start_with("health", quick(), None, |state| {
-        let input = move |_: &_, _, _| {
+        // Fails at once, with an error that has the whole address in it.
+        let input = move |cfg: &_, cam, quality| {
             count.fetch_add(1, SeqCst);
-            vec!["-i".to_string(), "nothing".to_string()]
+            let url = crate::stream::rtsp_url(cfg, cam, quality);
+            vec!["-i".to_string(), format!("nothing/{url}")]
         };
         state.feeds = Feeds::with_input(state.cfg.clone(), Box::new(input));
     })
@@ -167,6 +169,8 @@ async fn looking_at_health_starts_nothing() {
         assert!(!text.contains(&format!("\"{secret}")) && !text.contains(&format!("{secret}@")));
     }
     assert!(!text.contains(PASSWORD));
+    let trouble = health["cameras"][0]["trouble"].as_str().unwrap();
+    assert!(trouble.contains("***"), "{trouble}");
 }
 
 #[tokio::test]
@@ -288,6 +292,14 @@ async fn names_are_checked_and_shown_at_once() {
         a.post("/api/cameras/9/name", json!({"name": "x"})).await.0,
         404
     );
+
+    let (status, _) = a.rename(&"x".repeat(5000)).await;
+    assert_eq!(status, 400, "a body past the limit is not read");
+    let big = format!("password={UI_PASSWORD}&next={}", "x".repeat(5000));
+    for path in ["/login", "/devices", "/log"] {
+        let status = a.site.post_form(path, TOKEN, &a.own, &big).await;
+        assert_eq!(status, 413, "{path}, although the password is right");
+    }
 
     let hostile = "</script><img src=x onerror=1>";
     assert_eq!(a.rename(hostile).await.1["name"], hostile);

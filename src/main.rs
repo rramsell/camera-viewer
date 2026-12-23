@@ -108,7 +108,6 @@ fn router(state: AppState) -> Router {
         )
         .route("/api/saves/{id}/retry", post(saves::retry_handler))
         .route("/api/saves/{id}/cancel", post(saves::cancel_handler))
-        .layer(DefaultBodyLimit::max(4096))
         .route_layer(from_fn_with_state(state.clone(), auth::api));
     Router::new()
         .route("/", get(pages::index))
@@ -133,6 +132,8 @@ fn router(state: AppState) -> Router {
         .route("/apple-touch-icon.png", get(pages::apple_touch_icon))
         .route("/healthz", get(|| async { "ok" }))
         .merge(api)
+        // Nothing that a page sends is longer, and signing in is open to anyone.
+        .layer(DefaultBodyLimit::max(4096))
         .layer(from_fn(auth::same_origin))
         .layer(from_fn(pages::time_limit))
         .layer(from_fn(pages::security_headers))
