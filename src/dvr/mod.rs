@@ -11,11 +11,11 @@ mod wire;
 #[cfg(test)]
 pub mod fake;
 #[cfg(test)]
-mod live;
+pub mod live;
 #[cfg(test)]
 pub mod testing;
 #[cfg(test)]
-mod tests;
+pub mod tests;
 
 use std::fmt;
 use std::time::Duration;
@@ -113,6 +113,10 @@ pub struct Timing {
     pub ask_again: Duration,
     /// How long a new viewer waits for another's playback to end.
     pub slot: Duration,
+    /// A paused viewer's DVR connection is let go after this long.
+    pub release: Duration,
+    /// After this much longer the playback is closed.
+    pub paused: Duration,
 }
 
 impl Default for Timing {
@@ -128,6 +132,8 @@ impl Default for Timing {
             too_many_users: Duration::from_secs(60),
             ask_again: Duration::from_secs(2),
             slot: Duration::from_secs(3),
+            release: Duration::from_secs(60),
+            paused: Duration::from_secs(10 * 60),
         }
     }
 }

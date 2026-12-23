@@ -14,4 +14,6 @@ only the latest version is supported.
   folders and readable only by you.
 - Anyone who can run Docker commands on the host can read both passwords, from
   the container's environment and ffmpeg's arguments.
-- RTSP between the viewer and the DVR is not encrypted.
+- RTSP between the viewer and the DVR is not encrypted. Neither is the DVR's port 9000,
+  used for recordings: it sends the DVR password in a form anyone on that network can
+  read.

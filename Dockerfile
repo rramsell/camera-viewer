@@ -14,8 +14,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release --locked \
  && cp target/release/camera-viewer /usr/local/bin/camera-viewer
 
-# A static ffmpeg with only what the viewer uses: RTSP input, H.264/H.265 copied
-# into fragmented MP4 for streaming, and one decoded, scaled JPEG for snapshots.
+# A static ffmpeg with only what the viewer uses: RTSP input for live view and raw
+# H.264 for recordings, both copied into fragmented MP4, and one decoded, scaled JPEG
+# for snapshots. Raw H.264 needs extract_extradata for the MP4 header and setts for times.
 # Debian's ffmpeg package pulls in about 450 MB of libraries this never touches.
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS ffmpeg
 ARG FFMPEG_VERSION=5.1.11
@@ -32,15 +33,19 @@ RUN curl -fsSL -o ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VER
       --disable-ffplay --disable-ffprobe --disable-shared --enable-static \
       --enable-network \
       --enable-protocol=tcp,udp,rtp,pipe,file \
-      --enable-demuxer=rtsp \
+      --enable-demuxer=rtsp,h264 \
       --enable-parser=h264,hevc \
       --enable-decoder=h264,hevc \
       --enable-encoder=mjpeg \
       --enable-muxer=mp4,image2,null \
+      --enable-bsf=extract_extradata,setts \
       --enable-filter=scale,format,null \
  && make -j"$(nproc)" ffmpeg \
  && strip ffmpeg \
  && ./ffmpeg -hide_banner -demuxers | grep -qw rtsp \
+ && ./ffmpeg -hide_banner -demuxers | grep -qw h264 \
+ && ./ffmpeg -hide_banner -bsfs | grep -qw extract_extradata \
+ && ./ffmpeg -hide_banner -bsfs | grep -qw setts \
  && ./ffmpeg -hide_banner -muxers | grep -qw mp4 \
  && ./ffmpeg -hide_banner -muxers | grep -qw image2 \
  && ./ffmpeg -hide_banner -decoders | grep -qw h264 \

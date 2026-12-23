@@ -188,8 +188,9 @@ async fn plays_every_frame_from_the_time_asked_for() {
     assert_eq!(frames.len(), 18 * 15);
     assert!(frames[0].key && !frames[1].key && frames[15].key);
     assert_eq!(frames[1].data, h264::picture(31, 0));
-    let first = clock::from_micros(frames[0].time).unwrap();
-    assert_eq!(first, at("2026-12-10T08:00:02"));
+    let asked = at("2026-12-10T08:00:02").assume_utc().unix_timestamp();
+    let asked = asked.unsigned_abs() * 1_000_000;
+    assert_eq!(frames[0].time - asked, fake::KEYFRAME_OFFSET);
     assert!(playback.next_frame().await.unwrap().is_none(), "still over");
 
     let kinds: std::collections::BTreeSet<_> =

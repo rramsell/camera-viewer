@@ -99,6 +99,19 @@ pub async fn same_origin(req: Request, next: Next) -> Response {
     next.run(req).await
 }
 
+/// For the JSON API: a page's script needs a status, not a redirect to sign in, and
+/// nothing may keep a copy of the answers.
+pub async fn api(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    let mut resp = if is_authed(&state, req.headers()) {
+        next.run(req).await
+    } else {
+        StatusCode::UNAUTHORIZED.into_response()
+    };
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
 fn login_html(error: &str) -> String {
     LOGIN_HTML.replace("{{error}}", error)
 }

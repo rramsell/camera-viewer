@@ -16,7 +16,7 @@ use super::*;
 use crate::config::Config;
 
 /// The client and cameras from `.env`, or a panic that says only which key is missing.
-fn real() -> (Arc<Dvr>, Vec<u32>) {
+pub fn real() -> (Arc<Dvr>, Vec<u32>) {
     let env = crate::setup::read_env(concat!(env!("CARGO_MANIFEST_DIR"), "/.env"));
     for key in ["DVR_HOST", "DVR_USER", "DVR_PASS"] {
         assert!(env.contains_key(key), "{key} is not in .env");
@@ -27,7 +27,7 @@ fn real() -> (Arc<Dvr>, Vec<u32>) {
         login_spacing: Duration::from_secs(3600),
         ..Timing::default()
     };
-    let dvr = Dvr::new(&cfg.dvr_host, 9000, &cfg.dvr_user, &cfg.dvr_pass, timing);
+    let dvr = Dvr::new(&cfg.dvr_host, cfg.dvr_port, &cfg.dvr_user, &cfg.dvr_pass, timing);
     (dvr, cfg.cameras)
 }
 
@@ -184,9 +184,8 @@ async fn live_smoke() {
     println!("newest recordings (camera, seconds): {newest:?}");
 }
 
-/// What happens when the client stops reading for a long time, whether three
-/// playbacks work at once, and whether a recording can be played while it is being
-/// written. Takes about five minutes, because the pauses are real.
+/// What happens when the client stops reading for a long time, and whether three
+/// playbacks work at once. Takes about five minutes, because the pauses are real.
 #[tokio::test]
 #[ignore = "needs the real DVR, and five minutes"]
 async fn live_unknowns() {
@@ -210,34 +209,36 @@ async fn live_unknowns() {
             describe(&after, r.start);
         }
     };
-    let watch_today = async {
-        let today = found[0].1.start.date();
-        let mut known: Vec<_> = found.iter().map(|(c, r)| (*c, r.start, r.end)).collect();
-        for _ in 0..58 {
-            tokio::time::sleep(Duration::from_secs(5)).await;
-            for &cam in &cameras {
-                let channel = Channel::of_camera(cam).unwrap();
-                let Ok(list) = dvr.search(channel, today).await else {
-                    println!("a search failed");
+    tokio::join!(paused(45), paused(120), paused(280));
+}
+
+/// Whether a recording can be played while it is still being written. Watches for
+/// twenty minutes, and needs something to move in front of a camera meanwhile.
+#[tokio::test]
+#[ignore = "needs the real DVR, movement, and twenty minutes"]
+async fn live_in_progress() {
+    let (dvr, cameras) = real();
+    let found = recent(&dvr, &cameras, 1).await;
+    let slot = dvr.viewer_slot().await.unwrap();
+    let today = found.first().expect("a recording today").1.start.date();
+    let mut known: Vec<_> = found.iter().map(|(c, r)| (*c, r.start, r.end)).collect();
+    for _ in 0..240 {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        for &cam in &cameras {
+            let channel = Channel::of_camera(cam).unwrap();
+            let list = dvr.search(channel, today).await.expect("the search works");
+            for r in list {
+                if known.contains(&(cam, r.start, r.end)) {
                     continue;
-                };
-                for r in list {
-                    if known.contains(&(cam, r.start, r.end)) {
-                        continue;
-                    }
-                    let grew = known.iter().any(|k| k.0 == cam && k.1 == r.start);
-                    known.push((cam, r.start, r.end));
-                    println!(
-                        "camera {cam}: new recording, {} s, grew: {grew}",
-                        length(&r)
-                    );
-                    match dvr.play(&slot, channel, r.start, r.end).await {
-                        Ok(mut p) => describe(&read(&mut p, usize::MAX).await, r.start),
-                        Err(e) => println!("cannot be played: {e}"),
-                    }
+                }
+                let grew = known.iter().any(|k| k.0 == cam && k.1 == r.start);
+                known.push((cam, r.start, r.end));
+                println!("camera {cam}: new entry, {} s, grew: {grew}", length(&r));
+                match dvr.play(&slot, channel, r.start, r.end).await {
+                    Ok(mut p) => describe(&read(&mut p, usize::MAX).await, r.start),
+                    Err(e) => println!("cannot be played: {e}"),
                 }
             }
         }
-    };
-    tokio::join!(paused(45), paused(120), paused(280), watch_today);
+    }
 }

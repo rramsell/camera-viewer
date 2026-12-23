@@ -8,6 +8,9 @@ decodes it with Media Source Extensions, so the server uses very little CPU.
 Everyone watching the same camera shares one ffmpeg process, and a viewer joining
 a running stream starts at once from the most recent keyframe.
 
+The server can also list and play the recordings on the DVR itself, read-only, through
+its TCP port 9000. There is an [API](docs/API.md) for this but no page yet.
+
 ## Requirements
 
 - [Docker](https://docs.docker.com/get-docker/) with Compose v2.24 or later
@@ -44,7 +47,7 @@ docker compose up --build -d viewer
 | `just status`  | Show container status                                    |
 | `just serve`   | Publish on this machine's Tailscale name                 |
 | `just unserve` | Stop publishing on Tailscale                             |
-| `just check`   | Format, lint and test (needs Rust)                       |
+| `just check`   | Format, lint and test (needs Rust and ffmpeg)            |
 
 ## Remote access with Tailscale
 
@@ -64,6 +67,7 @@ internet; do not use Tailscale Funnel or a router port-forward.
 | Variable      | Default            | Description                                          |
 |---------------|--------------------|------------------------------------------------------|
 | `DVR_HOST`    | `192.168.1.100`    | DVR IP address                                       |
+| `DVR_PORT`    | `9000`             | DVR port for recordings; rarely needs setting        |
 | `DVR_USER`    | `admin`            | DVR username                                         |
 | `DVR_PASS`    |                    | DVR password                                         |
 | `CAMERAS`     | `1,2,3`            | DVR channels to show                                 |
@@ -93,6 +97,9 @@ src/
   devices.rs    persistent signed-in device store
   stream.rs     WebSocket video relay for each viewer
   feed.rs       one shared ffmpeg per camera and quality
+  dvr/          read-only client for the DVR's recordings
+  recordings.rs which days have recordings, and the list of them
+  replay.rs     WebSocket playback of one recording
   mp4.rs        splits fragmented MP4 and finds keyframes
   snapshot.rs   cached still images for the camera picker
   tls.rs        self-signed certificate and connection limit
@@ -106,7 +113,9 @@ assets/         app icons
 - The viewer runs only while its host is awake with Docker running.
 - One ffmpeg runs per camera and quality being watched, and keeps running for 20 s
   after the last viewer leaves so switching back is instant.
-- The image builds a minimal static ffmpeg (RTSP in, MP4 and JPEG out) on first
+- At most two recordings play at once; a third place is kept for saving. Playing one
+  never writes video to disk.
+- The image builds a minimal static ffmpeg (RTSP and H.264 in, MP4 and JPEG out) on first
   build; this takes about a minute and is cached afterwards. It builds for
   `linux/arm64` (Raspberry Pi) as well.
 - Certificates and signed-in devices are stored in the `data` Docker volume.

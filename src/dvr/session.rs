@@ -23,7 +23,7 @@ pub struct Dvr {
     host: String,
     port: u16,
     login: Option<Login>,
-    pub(super) timing: Timing,
+    pub timing: Timing,
     state: Mutex<State>,
     viewers: Arc<Semaphore>,
 }
@@ -44,12 +44,12 @@ pub struct Slot {
 }
 
 /// A handle to the signed-in main connection, which stays open while a clone of
-/// `in_use` exists.
+/// `_in_use` exists.
 #[derive(Clone)]
 pub(super) struct Session {
     pub id: SessionId,
     searches: mpsc::Sender<Search>,
-    in_use: Arc<()>,
+    _in_use: Arc<()>,
 }
 
 struct Search {
@@ -190,7 +190,7 @@ impl Dvr {
         Ok(Session {
             id,
             searches,
-            in_use,
+            _in_use: in_use,
         })
     }
 }

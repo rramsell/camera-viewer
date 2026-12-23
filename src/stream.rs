@@ -23,10 +23,10 @@ pub const RTSP_INPUT: [&str; 4] = ["-rtsp_transport", "tcp", "-timeout", "100000
 
 /// A viewer whose browser accepts no data for this long has gone away, even if
 /// its TCP connection has not closed yet.
-const SEND_TIMEOUT: Duration = Duration::from_secs(10);
+pub const SEND_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
 
 /// Tells the page its sign-in ended, so it shows the sign-in page instead of retrying.
-const CLOSE_SIGNED_OUT: u16 = 4001;
+pub const CLOSE_SIGNED_OUT: u16 = 4001;
 
 pub fn rtsp_url(cfg: &Config, cam: u32, quality: Quality) -> String {
     format!(

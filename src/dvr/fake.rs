@@ -18,6 +18,9 @@ pub const USER: &str = "viewer";
 pub const PASSWORD: &str = "invented-password";
 pub const SESSION: u32 = 0x5E55_1014;
 const FPS: u64 = 15;
+/// As with the real DVR, keyframes are not on whole seconds, and playback starts at
+/// the first one after the time asked for.
+pub const KEYFRAME_OFFSET: u64 = 173_000;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Search {
@@ -103,6 +106,8 @@ pub fn quick() -> Timing {
         too_many_users: Duration::from_millis(300),
         ask_again: Duration::from_millis(60),
         slot: Duration::from_millis(100),
+        release: Duration::from_secs(60),
+        paused: Duration::from_secs(60),
     }
 }
 
@@ -292,7 +297,8 @@ impl Fake {
         let seconds = (to.min(end) - start).whole_seconds().unsigned_abs();
         for n in skip..seconds * FPS {
             let data = h264::picture(n, padding);
-            let micros = start.assume_utc().unix_timestamp().unsigned_abs() * 1_000_000;
+            let micros =
+                start.assume_utc().unix_timestamp().unsigned_abs() * 1_000_000 + KEYFRAME_OFFSET;
             let frame = frame(n, micros + n * 1_000_000 / FPS, &data);
             let sent = usize::try_from(n - skip).unwrap();
             match video {

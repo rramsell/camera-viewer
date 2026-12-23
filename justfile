@@ -39,7 +39,7 @@ serve:
 unserve:
     tailscale serve --https=443 off
 
-# Format, lint, type-check and test (requires a local Rust toolchain)
+# Format, lint, type-check and test (requires a local Rust toolchain and ffmpeg)
 check:
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings

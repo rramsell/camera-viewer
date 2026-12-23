@@ -138,6 +138,7 @@ dependencies = [
  "serde_json",
  "time",
  "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]

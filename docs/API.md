@@ -1,0 +1,94 @@
+# Recordings API
+
+Everything needs the sign-in cookie; without it the answer is 401. Answers are never
+cached (`Cache-Control: no-store`). Unknown or malformed parameters give 400. Times are
+the DVR's local clock, `YYYY-MM-DDTHH:MM:SS`, with no zone: show them as they are and
+never pass them through `Date` as UTC.
+
+Error codes, wherever an `error` or `code` appears:
+
+| Code            | Meaning                                                              |
+|-----------------|----------------------------------------------------------------------|
+| `login_refused` | The DVR refused the login; no other is tried for 15 minutes          |
+| `unreachable`   | No connection to the DVR                                             |
+| `lost`          | The DVR stopped responding                                           |
+| `failed`        | The DVR or ffmpeg answered with an error or something unreadable     |
+| `busy`          | Playback only: both places for viewers are taken                     |
+| `empty`         | Playback only: the range has no video                                |
+| `paused`        | Playback only: no credit for 11 minutes                              |
+| `bad_request`   | Playback only: the page sent a message that is not listed below      |
+
+## `GET /api/recordings/days?month=YYYY-MM`
+
+```json
+{
+  "month": "2026-12",
+  "days": [
+    { "date": "2026-12-01", "cameras": { "1": "yes", "2": "no", "3": "unknown" } }
+  ],
+  "pending": true,
+  "error": null
+}
+```
+
+- Always answers at once, with every day of the month and every configured camera.
+- `no` means the DVR recently said there is nothing. Anything else is `unknown`.
+- While `pending` is true, ask again about once a second. A month takes about 10 s.
+- `unknown` with `pending` false means the search failed; `error` says why. Asking again
+  after 10 s tries again.
+- A day that may be today goes back to `unknown` after 30 s until it is searched again, so
+  keep showing the last known state meanwhile.
+
+## `GET /api/recordings?date=YYYY-MM-DD`
+
+```json
+{
+  "date": "2026-12-10",
+  "cameras": [
+    {
+      "id": 1,
+      "recordings": [
+        { "start": "2026-12-10T08:00:00", "end": "2026-12-10T08:00:35", "size": 18920448 }
+      ],
+      "error": null
+    },
+    { "id": 2, "recordings": null, "error": "lost" }
+  ]
+}
+```
+
+- Waits for the DVR, usually well under a second and at most 15 s. Always 200 once the
+  request is valid; each camera succeeds or fails by itself.
+- `recordings` is `null` when it is not known, and `[]` when there are none.
+- In order of start time. `size` is in bytes, as listed by the DVR.
+
+## `GET /ws/playback/{camera}?start=TIME&end=TIME`
+
+A WebSocket. `start` and `end` are times as above, at most 24 hours apart. Encode them
+with `encodeURIComponent`. To seek, close it and open another at the new time.
+
+Refused with 401 (not signed in), 403 (another site's page), 404 (no such camera) or 400
+(bad range); a browser shows all of these as close code 1006.
+
+**From the server**
+
+- Text `{"type":"start","time":"2026-12-10T08:00:00","codec":"avc1.64002A","frame_rate":15}`,
+  once, before any video. Video time 0 is `time` on the DVR's clock. Use `codec` for the
+  source buffer.
+- Binary: the fMP4 initialization segment, then one fragment per message. Video times
+  start at 0, so the default `segments` mode works.
+- Text `{"type":"time","media":12.4,"time":"2026-12-10T08:03:00"}`: after a break in the
+  recording, video time `media` is `time` on the DVR's clock, and later times follow on.
+- Text `{"type":"end"}` after the last fragment, then close code 1000.
+- Text `{"type":"error","code":"busy"}`, then close code 4002. Do not reconnect by itself.
+- Close code 4001: signed out. Go to `/login`.
+
+**From the page**
+
+- Text `{"type":"credit","until":42.5}`: send video up to this video time, in seconds.
+  It is absolute, so sending it again or losing count does no harm. Any other message
+  closes the socket.
+
+The server starts with a credit of 10 s. Send `until = currentTime + 25` about once a
+second. While paused, just stop raising it: video resumes without a gap for up to
+11 minutes. A page that takes no data for 10 s although it has credit is dropped.

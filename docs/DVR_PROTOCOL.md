@@ -27,13 +27,16 @@ A 16-byte header, optional extension bytes, then the body:
 
 | Offset | Type | Field                                                            |
 |--------|------|------------------------------------------------------------------|
-| 0      | u8   | low 2 bits: mode (always send 2); high 6 bits: extension length in 4-byte words |
+| 0      | u8   | low 2 bits: mode (always send 2, accept 0 and 2); high 6 bits: extension length in 4-byte words |
 | 1      | u8   | 0                                                                |
 | 2      | u16  | ack: 0 in requests; in replies 0 is success, otherwise an error  |
 | 4      | u16  | type                                                             |
 | 6      | u16  | sub                                                              |
 | 8      | u32  | body length, without the extension                               |
 | 12     | u32  | sequence, starting at 1 on each connection and rising by 1 per message sent |
+
+**Mode 0 is not scrambled at all**: header and body are plain. The DVR answers every
+search in mode 0, although the request was in mode 2 **(verified)**. Reject modes 1 and 3.
 
 In mode 2, header bytes 2..16 (14 bytes) and the body are each scrambled separately
 with the permutation below. A body of 0 or 1 bytes is not scrambled. Bytes 0 and 1
@@ -83,7 +86,7 @@ Times are the **DVR's local wall clock with no time zone**. Keep them zoneless.
 
 **Login body**, 80 bytes: username (36, NUL padded), password (36, NUL padded),
 u32 `0`, u32 `0x02000001`. Refuse to send a username or password over 36 bytes.
-The reply body is at least `0xA4` bytes; the u32 at `0xA0` is the session id.
+The reply body is at least `0xA4` bytes (1232 on the target DVR); the u32 at `0xA0` is the session id.
 The session id is a secret: never log it.
 
 Login ack codes: 3 or 10 already logged in, 11 no such user, 12 or 18 wrong password,
@@ -99,8 +102,15 @@ start time, end time, u32 `0xFFFFFFFF` (every recording type). Use 00:00:00 to
 
 The reply is a list of records. Each is a u32 record length (at least 28, including
 itself), start time at 4, end time at 12, and u32 size in bytes at 24. Step by the
-record length; stop at a length under 28 or past the end. An empty body means no
-recordings. Skip records with impossible times.
+record length; stop at a length under 28 or past the end. Skip records with impossible
+times.
+
+**No recordings is ack 1 with an empty body**, not ack 0. This was the answer for every
+day that had to be empty (tomorrow, 400 days ahead, over five years back), and never for a
+day with recordings in 80 searches repeated during two playbacks. A channel that does not
+exist gives ack 50. Ack 0 with an empty body was never seen, but can only mean the same.
+Treat every other ack, and a body with no readable record, as a failed search. Whether the
+DVR also uses ack 1 for some internal failure cannot be ruled out from outside.
 
 ## Playback connection (verified)
 
@@ -143,13 +153,20 @@ Skip payloads that do not begin with an Annex B start code.
 
 - Video is H.264 High, 1920x1080, 15 fps, about 4.2 Mbit/s, one keyframe a second.
   Keyframes carry SPS and PPS.
-- A day search averages 135 ms per camera (worst 1.1 s).
+- Frame timestamps are uneven, 33, 66 or 100 ms apart, so only their average gives the
+  frame rate. The codec string is `avc1.64002A`.
+- A day search averages 135 ms per camera (worst 1.1 s); later runs had a median of 26 to
+  149 ms. A month of three cameras took 10.3 s.
 - First frame arrives about 0.3 s after opening. Opening at a time inside a recording
-  works, so a seek is a reopen at the new time.
-- Data arrives at two to five times real time. Two playbacks at once work.
+  works, so a seek is a reopen at the new time. The first frame is the keyframe at or just
+  after that time, and frames are identical in every playback, timestamps included.
+- Data arrives at two to five times real time. Three playbacks at once work.
 - A range with no recording is accepted and ends at once with no frames.
 - Recordings are motion triggered: seconds to minutes long, some days with none.
 
-**Unknown, find out before relying on it**: what happens when the client stops
-reading for a long time, how many logins or playbacks are allowed, and whether a
-recording still being written can be played.
+- **Not reading for a long time is harmless.** With three playbacks paused for 45, 120 and
+  280 s, each carried on at the very next frame and ended normally. Longer was not tried.
+- Two logins with the same user at once work.
+
+**Still unknown**: how many logins or playbacks are allowed beyond those, and whether a
+recording still being written is listed and can be played.

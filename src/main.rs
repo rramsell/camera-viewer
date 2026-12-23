@@ -8,22 +8,27 @@
 mod auth;
 mod config;
 mod devices;
-#[allow(dead_code, unused_imports)] // used from the next commit on
 mod dvr;
 mod feed;
 mod files;
 mod limit;
 mod mp4;
 mod pages;
+mod recordings;
+mod replay;
 mod setup;
 mod snapshot;
 mod stream;
 mod tls;
 
+#[cfg(test)]
+mod tests;
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::middleware::{from_fn, from_fn_with_state};
 use axum::routing::{get, post};
 use axum::Router;
 use axum_server::tls_rustls::RustlsAcceptor;
@@ -31,8 +36,10 @@ use hyper_util::rt::TokioTimer;
 
 use config::Config;
 use devices::Devices;
+use dvr::{Dvr, Timing};
 use feed::Feeds;
 use limit::Limiter;
+use recordings::Recordings;
 use snapshot::Snapshots;
 
 /// Time allowed for a request's headers, and for an idle connection to be reused.
@@ -45,6 +52,54 @@ pub struct AppState {
     pub snapshots: Arc<Snapshots>,
     pub feeds: Arc<Feeds>,
     pub sign_ins: Arc<Limiter>,
+    pub recordings: Arc<Recordings>,
+}
+
+impl AppState {
+    fn new(cfg: Arc<Config>, timing: Timing) -> Self {
+        let (user, pass) = (&cfg.dvr_user, &cfg.dvr_pass);
+        let dvr = Dvr::new(&cfg.dvr_host, cfg.dvr_port, user, pass, timing);
+        AppState {
+            devices: Arc::new(Devices::load(
+                &format!("{}/devices.json", cfg.data_dir),
+                &cfg.ui_password,
+            )),
+            snapshots: Arc::new(Snapshots::new(&cfg.cameras)),
+            feeds: Feeds::new(cfg.clone()),
+            sign_ins: Arc::new(auth::sign_in_limiter()),
+            recordings: Recordings::new(dvr, &cfg.cameras),
+            cfg,
+        }
+    }
+}
+
+fn router(state: AppState) -> Router {
+    let api = Router::new()
+        .route("/api/recordings", get(recordings::list_handler))
+        .route("/api/recordings/days", get(recordings::days_handler))
+        .route_layer(from_fn_with_state(state.clone(), auth::api));
+    Router::new()
+        .route("/", get(pages::index))
+        .route("/login", get(auth::login_page).post(auth::login_submit))
+        .route("/logout", post(auth::logout))
+        .route(
+            "/devices",
+            get(auth::devices_page).post(auth::devices_remove),
+        )
+        .route("/snap/{cam}", get(snapshot::handler))
+        .route("/ws/{cam}", get(stream::ws_handler))
+        .route("/ws/playback/{cam}", get(replay::ws_handler))
+        .route("/log", post(pages::client_log))
+        .route("/manifest.webmanifest", get(pages::manifest))
+        .route("/icon.svg", get(pages::icon_svg))
+        .route("/icon-192.png", get(pages::icon_192))
+        .route("/icon-512.png", get(pages::icon_512))
+        .route("/apple-touch-icon.png", get(pages::apple_touch_icon))
+        .route("/healthz", get(|| async { "ok" }))
+        .merge(api)
+        .layer(from_fn(auth::same_origin))
+        .layer(from_fn(pages::time_limit))
+        .with_state(state)
 }
 
 #[tokio::main]
@@ -58,39 +113,11 @@ async fn main() {
     }
 
     let cfg = Arc::new(Config::from_env());
-    let state = AppState {
-        devices: Arc::new(Devices::load(
-            &format!("{}/devices.json", cfg.data_dir),
-            &cfg.ui_password,
-        )),
-        snapshots: Arc::new(Snapshots::new(&cfg.cameras)),
-        feeds: Feeds::new(cfg.clone()),
-        sign_ins: Arc::new(auth::sign_in_limiter()),
-        cfg: cfg.clone(),
-    };
+    let state = AppState::new(cfg.clone(), Timing::default());
     state.snapshots.warm_up(&cfg);
     let state_devices = state.devices.clone();
 
-    let app = Router::new()
-        .route("/", get(pages::index))
-        .route("/login", get(auth::login_page).post(auth::login_submit))
-        .route("/logout", post(auth::logout))
-        .route(
-            "/devices",
-            get(auth::devices_page).post(auth::devices_remove),
-        )
-        .route("/snap/{cam}", get(snapshot::handler))
-        .route("/ws/{cam}", get(stream::ws_handler))
-        .route("/log", post(pages::client_log))
-        .route("/manifest.webmanifest", get(pages::manifest))
-        .route("/icon.svg", get(pages::icon_svg))
-        .route("/icon-192.png", get(pages::icon_192))
-        .route("/icon-512.png", get(pages::icon_512))
-        .route("/apple-touch-icon.png", get(pages::apple_touch_icon))
-        .route("/healthz", get(|| async { "ok" }))
-        .layer(axum::middleware::from_fn(auth::same_origin))
-        .layer(axum::middleware::from_fn(pages::time_limit))
-        .with_state(state);
+    let app = router(state);
 
     // ring lacks post-quantum key exchange, which isn't needed for a LAN/Tailscale service.
     #[allow(deprecated)]

@@ -35,6 +35,8 @@ pub const MIN_PASSWORD_CHARS: usize = 12;
 
 pub struct Config {
     pub dvr_host: String,
+    /// For recordings. Live view always uses the RTSP port, 554.
+    pub dvr_port: u16,
     pub dvr_user: String,
     pub dvr_pass: String,
     pub cameras: Vec<u32>,
@@ -76,6 +78,7 @@ impl Config {
         };
         Config {
             dvr_host: var("DVR_HOST", "192.168.1.100"),
+            dvr_port: var("DVR_PORT", "9000").parse().unwrap_or(9000),
             dvr_user: var("DVR_USER", "admin"),
             dvr_pass: var("DVR_PASS", ""),
             cameras: var("CAMERAS", "1,2,3")
@@ -133,6 +136,7 @@ mod tests {
     fn defaults() {
         let c = cfg(&[]);
         assert_eq!(c.dvr_host, "192.168.1.100");
+        assert_eq!(c.dvr_port, 9000);
         assert_eq!(c.dvr_user, "admin");
         assert_eq!(c.dvr_pass, "");
         assert_eq!(c.cameras, vec![1, 2, 3]);
