@@ -1,0 +1,15 @@
+/target
+/.vscode/
+/.idea/
+
+# Secrets and anything derived from them, including editor and sync copies
+.env*
+*.env
+!.env.example
+*.pem
+*.key
+devices.json*
+hosts.txt
+*.bak
+*.orig
+*.log

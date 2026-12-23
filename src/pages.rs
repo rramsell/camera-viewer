@@ -1,0 +1,183 @@
+use std::fmt::Write as _;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::middleware::Next;
+use axum::response::{Html, IntoResponse, Redirect, Response};
+
+use crate::config::Config;
+use crate::{auth, AppState};
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const INDEX_HTML: &str = include_str!("../web/index.html");
+/// The index page with the camera list filled in. The configuration never
+/// changes while running, so this is built once.
+static INDEX_PAGE: OnceLock<String> = OnceLock::new();
+const ICON_SVG: &[u8] = include_bytes!("../assets/icon.svg");
+const ICON_192: &[u8] = include_bytes!("../assets/icon-192.png");
+const ICON_512: &[u8] = include_bytes!("../assets/icon-512.png");
+const APPLE_TOUCH_ICON: &[u8] = include_bytes!("../assets/apple-touch-icon.png");
+
+const MANIFEST: &str = r##"{
+  "name": "Home Cameras",
+  "short_name": "Cameras",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0a0c10",
+  "theme_color": "#0a0c10",
+  "icons": [
+    {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+    {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ]
+}"##;
+
+pub async fn index(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some((token, device)) = auth::current_device(&state, &headers) else {
+        return Redirect::to("/login").into_response();
+    };
+    let body = INDEX_PAGE.get_or_init(|| index_html(&state.cfg));
+
+    let mut resp = ([(header::CACHE_CONTROL, "no-store")], Html(body.as_str())).into_response();
+    if device.trusted {
+        resp.headers_mut()
+            .insert(header::SET_COOKIE, auth::session_cookie(&token, true));
+    }
+    resp
+}
+
+fn index_html(cfg: &Config) -> String {
+    let cameras = cfg
+        .cameras
+        .iter()
+        .map(|&c| format!(r#"{{"id":{c},"name":{}}}"#, json_str(&cfg.camera_name(c))))
+        .collect::<Vec<_>>()
+        .join(",");
+    INDEX_HTML
+        .replace("{{cameras}}", &cameras)
+        .replace("{{codec}}", &cfg.codec)
+}
+
+/// Lets the page report playback errors to the server log.
+pub async fn client_log(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: String,
+) -> StatusCode {
+    if !auth::is_authed(&state, &headers) {
+        return StatusCode::UNAUTHORIZED;
+    }
+    let msg: String = body.chars().take(500).collect();
+    eprintln!("browser: {msg}");
+    StatusCode::NO_CONTENT
+}
+
+/// Bounds how long a request may take, including one whose body trickles in.
+/// Video is unaffected: a WebSocket upgrade is answered at once.
+pub async fn time_limit(req: Request, next: Next) -> Response {
+    tokio::time::timeout(REQUEST_TIMEOUT, next.run(req))
+        .await
+        .unwrap_or_else(|_| StatusCode::REQUEST_TIMEOUT.into_response())
+}
+
+fn asset(content_type: &'static str, bytes: &'static [u8]) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::CACHE_CONTROL, "public, max-age=604800"),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+pub async fn manifest() -> Response {
+    (
+        [(header::CONTENT_TYPE, "application/manifest+json")],
+        MANIFEST,
+    )
+        .into_response()
+}
+
+pub async fn icon_svg() -> Response {
+    asset("image/svg+xml", ICON_SVG)
+}
+
+pub async fn icon_192() -> Response {
+    asset("image/png", ICON_192)
+}
+
+pub async fn icon_512() -> Response {
+    asset("image/png", ICON_512)
+}
+
+pub async fn apple_touch_icon() -> Response {
+    asset("image/png", APPLE_TOUCH_ICON)
+}
+
+/// Encodes `s` as a JSON string that is also safe to embed in a `<script>` block.
+pub fn json_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '<' => out.push_str("\\u003c"),
+            '>' => out.push_str("\\u003e"),
+            '&' => out.push_str("\\u0026"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::json_str;
+
+    #[test]
+    fn plain_text() {
+        assert_eq!(json_str("Garage"), r#""Garage""#);
+        assert_eq!(json_str(""), r#""""#);
+    }
+
+    #[test]
+    fn escapes_quotes_and_backslashes() {
+        assert_eq!(json_str(r#"a"b\c"#), r#""a\"b\\c""#);
+    }
+
+    #[test]
+    fn safe_inside_script_block() {
+        let out = json_str("</script><b>&");
+        assert!(!out.contains('<') && !out.contains('>') && !out.contains('&'));
+        assert_eq!(out, r#""\u003c/script\u003e\u003cb\u003e\u0026""#);
+    }
+
+    #[test]
+    fn control_characters() {
+        assert_eq!(json_str("a\nb\t\u{1}"), r#""a\u000ab\u0009\u0001""#);
+    }
+
+    #[test]
+    fn round_trips_through_a_json_parser() {
+        for s in [
+            "Café 🎥",
+            "quote \" and \\ slash",
+            "</script>",
+            "\u{7f}\u{1f}\n",
+            "1=Garage,2=Garden",
+        ] {
+            let parsed: String = serde_json::from_str(&json_str(s)).unwrap();
+            assert_eq!(parsed, s);
+        }
+    }
+}

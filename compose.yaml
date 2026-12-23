@@ -1,0 +1,39 @@
+services:
+  viewer:
+    build: .
+    image: camera-viewer
+    container_name: camera-viewer
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      # Loopback only: other devices connect through Tailscale Serve.
+      - "127.0.0.1:47654:47654"
+    volumes:
+      - data:/data
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    pids_limit: 400
+
+  setup:
+    image: camera-viewer
+    profiles: ["setup"]
+    entrypoint: ["camera-viewer", "setup"]
+    working_dir: /work
+    volumes:
+      - ./:/work
+    stdin_open: true
+    tty: true
+    # Root, so that it can write .env whoever owns this folder.
+    user: "0:0"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  data:

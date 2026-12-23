@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0a0c10">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Cameras">
+<title>Devices · Home Cameras</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;background:#0a0c10;color:#e9edf2;font:15px/1.45 Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  .wrap{max-width:640px;margin:0 auto;padding:max(16px,env(safe-area-inset-top)) 16px 32px}
+  .top{display:flex;align-items:center;gap:12px;margin-bottom:18px}
+  .back{width:38px;height:38px;border-radius:12px;border:1px solid #222a35;background:#12161d;display:grid;place-items:center;color:#e9edf2}
+  h1{font-size:20px;margin:0;font-weight:650}
+  p.lead{color:#8b95a5;margin:0 0 18px;font-size:14px}
+  .list{display:flex;flex-direction:column;gap:10px}
+  .dev{display:flex;align-items:center;gap:14px;padding:14px 16px;border-radius:16px;background:#12161d;border:1px solid #222a35}
+  .ico{width:40px;height:40px;border-radius:12px;background:#1a2230;display:grid;place-items:center;flex:0 0 auto}
+  .info{flex:1;min-width:0}
+  .info b{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;font-weight:600}
+  .tag{white-space:nowrap}
+  .info small{display:block;color:#8b95a5;font-size:12.5px;margin-top:2px}
+  .tag{font-size:10.5px;font-weight:700;letter-spacing:.05em;padding:2px 7px;border-radius:999px;background:rgba(59,130,246,.18);color:#93c5fd}
+  .tag.temp{background:rgba(245,158,11,.15);color:#fcd34d}
+  form{margin:0}
+  .rm{border:1px solid #3a2328;background:transparent;color:#fca5a5;border-radius:10px;padding:7px 12px;font:inherit;font-size:13px;cursor:pointer}
+  .rm:hover{background:rgba(239,68,68,.12)}
+  .all{margin-top:18px;width:100%;padding:12px;border-radius:12px;border:1px solid #222a35;background:#12161d;color:#e9edf2;font:inherit;cursor:pointer}
+  .all:hover{border-color:#3a2328;color:#fca5a5}
+  .empty{color:#8b95a5;text-align:center;padding:30px 0}
+</style></head>
+<body><div class="wrap">
+  <div class="top">
+    <a class="back" href="/" aria-label="Back to cameras"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M15 18l-6-6 6-6"/></svg></a>
+    <h1>Signed-in devices</h1>
+  </div>
+  <p class="lead">Trusted devices stay signed in. Remove any you don’t recognise or no longer use; they’ll need the password again.</p>
+  <div class="list" id="list"></div>
+  <form method="post" action="/devices"><input type="hidden" name="others" value="1">
+    <button class="all" type="submit">Sign out all other devices</button></form>
+</div>
+<script>
+const DEVICES=[{{devices}}];
+const list=document.getElementById('list');
+function ago(t){
+  const s=Math.max(0,Date.now()/1000-t);
+  if(s<90) return 'just now';
+  if(s<3600) return Math.round(s/60)+' min ago';
+  if(s<86400) return Math.round(s/3600)+' h ago';
+  return Math.round(s/86400)+' days ago';
+}
+function date(t){ return new Date(t*1000).toLocaleDateString([], {month:'short', day:'numeric', year:'numeric'}); }
+const phone='<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#93c5fd" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 18h.01"/></svg>';
+const pc='<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#93c5fd" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>';
+if(!DEVICES.length) list.innerHTML='<div class="empty">No devices.</div>';
+DEVICES.forEach(d=>{
+  const el=document.createElement('div'); el.className='dev';
+  const mobile=/Android|iPhone|iPad/.test(d.label);
+  el.innerHTML='<div class="ico">'+(mobile?phone:pc)+'</div><div class="info"><b></b><small></small></div>';
+  const b=el.querySelector('b'); b.textContent=d.label;
+  if(d.me){ const t=document.createElement('span'); t.className='tag'; t.textContent='THIS DEVICE'; b.appendChild(t); }
+  if(!d.trusted){ const t=document.createElement('span'); t.className='tag temp'; t.textContent='12 H'; b.appendChild(t); }
+  el.querySelector('small').textContent='Last used '+ago(d.last)+' · added '+date(d.created);
+  const f=document.createElement('form'); f.method='post'; f.action=d.me?'/logout':'/devices';
+  f.innerHTML='<input type="hidden" name="id"><button class="rm" type="submit"></button>';
+  f.querySelector('input').value=d.id;
+  f.querySelector('button').textContent=d.me?'Sign out':'Remove';
+  el.appendChild(f); list.appendChild(el);
+});
+</script>
+</body></html>

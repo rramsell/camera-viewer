@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0a0c10">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Cameras">
+<title>Home Cameras</title>
+<style>
+  :root{
+    --bg:#0a0c10; --panel:#12161d; --line:#222a35; --text:#e9edf2; --muted:#8b95a5;
+    --accent:#3b82f6; --live:#ef4444; --ok:#22c55e; --warn:#f59e0b; --radius:18px;
+    color-scheme:dark;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;background:var(--bg);color:var(--text);
+    font:15px/1.4 Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-tap-highlight-color:transparent}
+  button{font:inherit;color:inherit}
+  .app{max-width:1200px;margin:0 auto;padding:max(12px,env(safe-area-inset-top)) 16px
+       max(20px,env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:14px;min-height:100vh}
+
+  .top{display:flex;align-items:center;gap:12px}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:650;font-size:17px;letter-spacing:-.01em}
+  .brand i{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;
+           background:linear-gradient(135deg,#3b82f6,#6366f1)}
+  .spacer{flex:1}
+  .clock{color:var(--muted);font-variant-numeric:tabular-nums;font-size:14px}
+  .iconbtn{width:38px;height:38px;border-radius:12px;border:1px solid var(--line);background:var(--panel);
+           display:grid;place-items:center;cursor:pointer;transition:background .15s,border-color .15s}
+  .signout{margin:0}
+  .iconbtn:hover{background:#1a2029;border-color:#2e3846}
+  .seg{display:flex;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:3px}
+  .seg button{border:0;background:transparent;padding:6px 12px;border-radius:9px;cursor:pointer;
+              color:var(--muted);font-size:13px;font-weight:600;transition:background .15s,color .15s}
+  .seg button.on{background:#232c39;color:var(--text)}
+
+  .stage{position:relative;width:100%;aspect-ratio:16/9;border-radius:var(--radius);overflow:hidden;
+         background:#000;border:1px solid var(--line);box-shadow:0 20px 50px rgba(0,0,0,.35);touch-action:pan-y}
+  .stage img.poster,.stage video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+  .stage img.poster{filter:blur(6px) brightness(.7);transform:scale(1.03);transition:opacity .35s}
+  .stage video{opacity:0;transition:opacity .35s}
+  .stage.playing video{opacity:1}
+  .stage.playing img.poster{opacity:0}
+  .overlay{position:absolute;inset:0;pointer-events:none;
+           background:linear-gradient(to top,rgba(0,0,0,.65),transparent 35%),
+                      linear-gradient(to bottom,rgba(0,0,0,.45),transparent 25%)}
+  .badge{position:absolute;top:14px;left:14px;display:flex;align-items:center;gap:8px;padding:6px 11px;
+         border-radius:999px;background:rgba(0,0,0,.5);backdrop-filter:blur(6px);font-size:12px;font-weight:700;
+         letter-spacing:.06em;text-transform:uppercase}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--warn)}
+  .stage.playing .dot{background:var(--live);animation:pulse 1.6s infinite}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(239,68,68,.7)}70%{box-shadow:0 0 0 8px rgba(239,68,68,0)}
+                   100%{box-shadow:0 0 0 0 rgba(239,68,68,0)}}
+  .title{position:absolute;left:18px;bottom:16px;right:150px}
+  .title b{display:block;font-size:20px;font-weight:650;letter-spacing:-.01em;text-shadow:0 1px 8px rgba(0,0,0,.5)}
+  .title span{color:#c4cbd6;font-size:13px}
+  .tools{position:absolute;right:12px;bottom:12px;display:flex;gap:8px;pointer-events:auto}
+  .tools .iconbtn{background:rgba(0,0,0,.45);border-color:rgba(255,255,255,.12);backdrop-filter:blur(6px)}
+  .nav{position:absolute;top:50%;transform:translateY(-50%);width:44px;height:44px;border-radius:50%;
+       border:0;background:rgba(0,0,0,.4);display:grid;place-items:center;cursor:pointer;opacity:0;
+       transition:opacity .2s;pointer-events:auto}
+  .stage:hover .nav{opacity:1}
+  .nav.prev{left:12px}.nav.next{right:12px}
+  .spinner{position:absolute;top:50%;left:50%;width:42px;height:42px;margin:-21px 0 0 -21px;border-radius:50%;
+           border:3px solid rgba(255,255,255,.18);border-top-color:#fff;animation:spin .8s linear infinite}
+  .stage.playing .spinner{display:none}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .msg{position:absolute;left:50%;top:calc(50% + 38px);transform:translateX(-50%);font-size:13px;
+       color:#d0d6df;text-shadow:0 1px 6px rgba(0,0,0,.6);white-space:nowrap}
+  .stage.playing .msg{display:none}
+
+  .cams{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px}
+  .card{position:relative;border-radius:14px;overflow:hidden;cursor:pointer;background:var(--panel);
+        border:1px solid var(--line);text-align:left;padding:0;transition:transform .15s,border-color .15s}
+  .card:hover{transform:translateY(-2px);border-color:#2e3846}
+  .card.on{border-color:var(--accent);box-shadow:0 0 0 3px rgba(59,130,246,.25)}
+  .card .thumb{aspect-ratio:16/9;background:#05070a center/cover no-repeat}
+  .card .meta{display:flex;align-items:center;gap:8px;padding:10px 12px}
+  .card .meta b{font-size:14px;font-weight:600;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .card .key{font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:6px;padding:1px 6px}
+  .card .now{position:absolute;top:8px;left:8px;font-size:10px;font-weight:700;letter-spacing:.06em;
+             padding:3px 7px;border-radius:999px;background:var(--accent);display:none}
+  .card.on .now{display:block}
+  .hint{color:var(--muted);font-size:12px;text-align:center}
+  .toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translateX(-50%) translateY(20px);
+         background:#1c232e;border:1px solid var(--line);padding:10px 16px;border-radius:12px;font-size:14px;
+         opacity:0;transition:all .25s;pointer-events:none}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+
+  @media (max-width:640px){
+    .app{padding-left:10px;padding-right:10px;gap:12px}
+    .clock{display:none}
+    .stage{border-radius:14px}
+    .title b{font-size:17px}
+    .cams{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;gap:10px;padding-bottom:4px;
+          margin:0 -10px;padding-left:10px;padding-right:10px;scrollbar-width:none}
+    .cams::-webkit-scrollbar{display:none}
+    .card{flex:0 0 42%;scroll-snap-align:start}
+    .card .key{display:none}
+    .nav{display:none}
+    .hint .desk{display:none}
+    .top{gap:8px}
+    .brand{font-size:16px;min-width:0}
+    .seg button{padding:6px 10px}
+    .seg .long{display:none}
+    .tools{right:10px;bottom:10px}
+    .title{left:14px;bottom:12px;right:110px}
+  }
+  @media (min-width:641px){ .hint .mob{display:none} .seg .short{display:none} }
+  @media (max-width:360px){ .brand .txt{display:none} }
+  html,body{overflow-x:hidden}
+</style></head>
+<body>
+<div class="app">
+  <div class="top">
+    <div class="brand"><i><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2"
+      stroke-linecap="round" stroke-linejoin="round"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg></i>
+      <span class="txt">Home Cameras</span></div>
+    <div class="spacer"></div>
+    <div class="clock" id="clock"></div>
+    <div class="seg" id="seg" title="Stream quality">
+      <button data-q="main">HD</button><button data-q="sub"><span class="long">Data saver</span><span class="short">Saver</span></button>
+    </div>
+    <a class="iconbtn" href="/devices" title="Signed-in devices" aria-label="Signed-in devices">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 18h.01"/></svg></a>
+    <form class="signout" method="post" action="/logout"><button class="iconbtn" title="Sign out" aria-label="Sign out">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg></button></form>
+  </div>
+
+  <div class="stage" id="stage">
+    <img class="poster" id="poster" alt="">
+    <div class="overlay"></div>
+    <div class="spinner"></div>
+    <div class="msg" id="msg">Connecting…</div>
+    <div class="badge"><span class="dot"></span><span id="badge">Connecting</span></div>
+    <button class="nav prev" id="prev" aria-label="Previous camera">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"><path d="M15 18l-6-6 6-6"/></svg></button>
+    <button class="nav next" id="next" aria-label="Next camera">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"><path d="M9 18l6-6-6-6"/></svg></button>
+    <div class="title"><b id="camname"></b><span id="camsub"></span></div>
+    <div class="tools">
+      <button class="iconbtn" id="shot" title="Save a picture" aria-label="Save a picture">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"
+          stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></button>
+      <button class="iconbtn" id="fs" title="Full screen" aria-label="Full screen">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"
+          stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></svg></button>
+    </div>
+  </div>
+
+  <div class="cams" id="cams"></div>
+  <div class="hint"><span class="desk">Tip: press 1–9 or ← → to switch cameras</span><span class="mob">Swipe the video to switch cameras</span></div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const CAMERAS = [{{cameras}}];
+const SERVER_CODEC = "{{codec}}";
+const MS = window.ManagedMediaSource || window.MediaSource;
+const CODEC = (()=>{
+  for(const c of [SERVER_CODEC,"avc1.640028","avc1.4D4028","avc1.640032","avc1.42E01E"])
+    if(MS && MS.isTypeSupported('video/mp4; codecs="'+c+'"')) return c;
+  return SERVER_CODEC;
+})();
+
+const $ = id => document.getElementById(id);
+const stage=$('stage'), poster=$('poster');
+let quality = localStorage.getItem('quality') || 'main';
+let current = Number(localStorage.getItem('camera')) || CAMERAS[0].id;
+if(!CAMERAS.some(c=>c.id===current)) current = CAMERAS[0].id;
+
+function toast(t){ const el=$('toast'); el.textContent=t; el.classList.add('show');
+  clearTimeout(toast.t); toast.t=setTimeout(()=>el.classList.remove('show'),1800); }
+function report(msg){ try{ navigator.sendBeacon('/log', 'cam '+current+' ('+quality+'): '+msg); }catch(e){} }
+function setStatus(state, text){
+  stage.classList.toggle('playing', state==='playing');
+  $('badge').textContent = state==='playing' ? 'Live' : (state==='retry' ? 'Reconnecting' : 'Connecting');
+  $('msg').textContent = text || 'Connecting…';
+}
+function snapUrl(id){ return '/snap/'+id+'?t='+Date.now(); }
+
+let video=null, ms=null, sb=null, ws=null, queue=[], gen=0, retryTimer=null, retries=0, started=0;
+
+function stopStream(){
+  gen++; clearTimeout(retryTimer);
+  try{ ws && ws.close(); }catch(e){}
+  ws=null; sb=null; ms=null; queue=[];
+  if(video){ try{ video.removeAttribute('src'); video.load(); }catch(e){} video.remove(); video=null; }
+}
+function retry(why){
+  report('restart: '+why);
+  stopStream();
+  retries++;
+  setStatus('retry', retries>2 ? 'Having trouble reaching this camera… retrying' : 'Reconnecting…');
+  retryTimer = setTimeout(startStream, Math.min(1000*retries, 5000));
+}
+function startStream(){
+  stopStream();
+  const my=++gen, id=current;
+  started = performance.now();
+  setStatus('connecting');
+  video=document.createElement('video');
+  video.muted=true; video.autoplay=true; video.playsInline=true; video.disableRemotePlayback=true;
+  stage.insertBefore(video, stage.querySelector('.overlay'));
+  video.addEventListener('playing', ()=>{ if(my!==gen) return; retries=0; setStatus('playing'); });
+  video.addEventListener('error', ()=>{ if(my!==gen) return; const e=video&&video.error;
+    retry('video error '+(e?e.code+' '+e.message:'')); });
+  ms=new MS();
+  video.src=URL.createObjectURL(ms);
+  ms.addEventListener('sourceopen', ()=>{
+    if(my!==gen) return;
+    try{ sb=ms.addSourceBuffer('video/mp4; codecs="'+CODEC+'"'); }
+    catch(e){ setStatus('retry','This browser can’t play the video'); report('codec error '+e); return; }
+    sb.mode='sequence';
+    sb.addEventListener('updateend', ()=>{ if(my===gen) pump(); });
+    sb.addEventListener('error', ()=>{ if(my===gen) retry('sourcebuffer error'); });
+    const proto = location.protocol==='https:'?'wss':'ws';
+    const sock = new WebSocket(proto+'://'+location.host+'/ws/'+id+'?q='+quality);
+    ws=sock; sock.binaryType='arraybuffer';
+    sock.onmessage = ev=>{ if(my!==gen) return; queue.push(new Uint8Array(ev.data)); pump(); };
+    sock.onerror = ()=>{ try{ sock.close(); }catch(e){} };
+    sock.onclose = ev=>{ if(my!==gen) return;
+      if(ev.code===4001){ stopStream(); location.href='/login'; return; }
+      retry('socket closed '+ev.code); };
+  });
+}
+function pump(){
+  if(!sb || !ms || sb.updating || ms.readyState!=='open') return;
+  if(queue.length){ try{ sb.appendBuffer(queue.shift()); }catch(e){ retry('append failed: '+e.name); } return; }
+  try{
+    if(!sb.buffered.length) return;
+    const s=sb.buffered.start(0), e=sb.buffered.end(sb.buffered.length-1);
+    if(video.currentTime < s) video.currentTime = s;
+    const lag = e - video.currentTime;
+    if(lag > 3) { video.currentTime = e - 0.3; video.playbackRate = 1; }
+    else video.playbackRate = lag > 0.8 ? 1.15 : 1;
+    if(video.paused) video.play().catch(()=>{});
+    if(e - s > 30 && video.currentTime - s > 10) sb.remove(s, video.currentTime - 5);
+  }catch(err){}
+}
+
+function cam(id){ return CAMERAS.find(c=>c.id===id); }
+function select(id){
+  current=id; localStorage.setItem('camera', id);
+  retries=0;
+  const c=cam(id);
+  $('camname').textContent=c.name;
+  $('camsub').textContent=(quality==='main'?'HD':'Data saver')+' · Camera '+id;
+  document.title=c.name+' · Home Cameras';
+  document.querySelectorAll('.card').forEach(el=>el.classList.toggle('on', Number(el.dataset.id)===id));
+  const thumb=document.querySelector('.card[data-id="'+id+'"] .thumb');
+  const bg = thumb && thumb.dataset.src;
+  poster.src = bg || snapUrl(id);
+  setStatus('connecting');
+  startStream();
+}
+function step(d){
+  const i=CAMERAS.findIndex(c=>c.id===current);
+  select(CAMERAS[(i+d+CAMERAS.length)%CAMERAS.length].id);
+}
+
+CAMERAS.forEach((c,i)=>{
+  const b=document.createElement('button'); b.className='card'; b.dataset.id=c.id;
+  b.innerHTML='<div class="now">LIVE</div><div class="thumb"></div><div class="meta"><b></b><span class="key">'+(i+1)+'</span></div>';
+  b.querySelector('b').textContent=c.name;
+  b.onclick=()=>{ if(c.id!==current) select(c.id); };
+  $('cams').appendChild(b);
+});
+function refreshThumbs(){
+  if(document.hidden) return;
+  CAMERAS.forEach(c=>{
+    const url=snapUrl(c.id), img=new Image();
+    img.onload=()=>{ const t=document.querySelector('.card[data-id="'+c.id+'"] .thumb');
+      if(t){ t.style.backgroundImage='url("'+url+'")'; t.dataset.src=url; }
+      if(c.id===current && !stage.classList.contains('playing')) poster.src=url; };
+    img.src=url;
+  });
+}
+
+function paintSeg(){ document.querySelectorAll('#seg button').forEach(b=>b.classList.toggle('on', b.dataset.q===quality)); }
+document.querySelectorAll('#seg button').forEach(b=>b.onclick=()=>{
+  if(quality===b.dataset.q) return;
+  quality=b.dataset.q; localStorage.setItem('quality', quality); paintSeg();
+  toast(quality==='main'?'HD quality':'Data saver on'); select(current);
+});
+
+$('prev').onclick=()=>step(-1);
+$('next').onclick=()=>step(1);
+$('fs').onclick=()=>{
+  if(document.fullscreenElement){ document.exitFullscreen(); return; }
+  if(stage.requestFullscreen) stage.requestFullscreen().catch(()=>{});
+  else if(video && video.webkitEnterFullscreen) video.webkitEnterFullscreen();
+};
+$('shot').onclick=()=>{
+  if(!video || !video.videoWidth){ toast('Wait for the live video first'); return; }
+  const cv=document.createElement('canvas'); cv.width=video.videoWidth; cv.height=video.videoHeight;
+  cv.getContext('2d').drawImage(video,0,0);
+  const a=document.createElement('a');
+  const ts=new Date().toISOString().slice(0,19).replace(/[:T]/g,'-');
+  a.download=cam(current).name.replace(/\s+/g,'-')+'-'+ts+'.jpg';
+  a.href=cv.toDataURL('image/jpeg',0.92); a.click(); toast('Picture saved');
+};
+document.addEventListener('keydown', e=>{
+  if(e.target.tagName==='INPUT') return;
+  if(e.key==='ArrowRight') step(1);
+  else if(e.key==='ArrowLeft') step(-1);
+  else if(e.key==='f') $('fs').click();
+  else if(/^[1-9]$/.test(e.key) && CAMERAS[e.key-1]) select(CAMERAS[e.key-1].id);
+});
+let tx=null, ty=null;
+stage.addEventListener('touchstart', e=>{ tx=e.touches[0].clientX; ty=e.touches[0].clientY; }, {passive:true});
+stage.addEventListener('touchend', e=>{
+  if(tx===null) return;
+  const dx=e.changedTouches[0].clientX-tx, dy=e.changedTouches[0].clientY-ty; tx=null;
+  if(Math.abs(dx)>50 && Math.abs(dx)>Math.abs(dy)*1.5) step(dx<0?1:-1);
+}, {passive:true});
+document.addEventListener('visibilitychange', ()=>{
+  if(document.hidden) stopStream(); else { select(current); refreshThumbs(); }
+});
+function tick(){ $('clock').textContent=new Date().toLocaleTimeString([], {hour:'numeric', minute:'2-digit'}); }
+setInterval(tick, 15000); tick();
+
+paintSeg();
+select(current);
+refreshThumbs();
+setInterval(refreshThumbs, 20000);
+</script>
+</body></html>

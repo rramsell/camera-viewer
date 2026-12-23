@@ -1,0 +1,163 @@
+//! Low-latency browser viewer for Swann DVR cameras.
+//!
+//! Each camera being watched runs one `ffmpeg -c:v copy`, shared by all its
+//! viewers, which repackages the DVR's H.264 stream into fragmented MP4 without
+//! re-encoding. The browser decodes it with Media Source Extensions, so the
+//! server does very little work.
+
+mod auth;
+mod config;
+mod devices;
+mod feed;
+mod files;
+mod limit;
+mod mp4;
+mod pages;
+mod setup;
+mod snapshot;
+mod stream;
+mod tls;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::routing::{get, post};
+use axum::Router;
+use axum_server::tls_rustls::RustlsAcceptor;
+use hyper_util::rt::TokioTimer;
+
+use config::Config;
+use devices::Devices;
+use feed::Feeds;
+use limit::Limiter;
+use snapshot::Snapshots;
+
+/// Time allowed for a request's headers, and for an idle connection to be reused.
+const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Clone)]
+pub struct AppState {
+    pub cfg: Arc<Config>,
+    pub devices: Arc<Devices>,
+    pub snapshots: Arc<Snapshots>,
+    pub feeds: Arc<Feeds>,
+    pub sign_ins: Arc<Limiter>,
+}
+
+#[tokio::main]
+async fn main() {
+    if std::env::args().nth(1).as_deref() == Some("setup") {
+        if let Err(e) = setup::run() {
+            eprintln!("setup failed: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    let cfg = Arc::new(Config::from_env());
+    let state = AppState {
+        devices: Arc::new(Devices::load(
+            &format!("{}/devices.json", cfg.data_dir),
+            &cfg.ui_password,
+        )),
+        snapshots: Arc::new(Snapshots::new(&cfg.cameras)),
+        feeds: Feeds::new(cfg.clone()),
+        sign_ins: Arc::new(auth::sign_in_limiter()),
+        cfg: cfg.clone(),
+    };
+    state.snapshots.warm_up(&cfg);
+    let state_devices = state.devices.clone();
+
+    let app = Router::new()
+        .route("/", get(pages::index))
+        .route("/login", get(auth::login_page).post(auth::login_submit))
+        .route("/logout", post(auth::logout))
+        .route(
+            "/devices",
+            get(auth::devices_page).post(auth::devices_remove),
+        )
+        .route("/snap/{cam}", get(snapshot::handler))
+        .route("/ws/{cam}", get(stream::ws_handler))
+        .route("/log", post(pages::client_log))
+        .route("/manifest.webmanifest", get(pages::manifest))
+        .route("/icon.svg", get(pages::icon_svg))
+        .route("/icon-192.png", get(pages::icon_192))
+        .route("/icon-512.png", get(pages::icon_512))
+        .route("/apple-touch-icon.png", get(pages::apple_touch_icon))
+        .route("/healthz", get(|| async { "ok" }))
+        .layer(axum::middleware::from_fn(auth::same_origin))
+        .layer(axum::middleware::from_fn(pages::time_limit))
+        .with_state(state);
+
+    // ring lacks post-quantum key exchange, which isn't needed for a LAN/Tailscale service.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    let tls = tls::load(&cfg.data_dir, &cfg.tls_hosts)
+        .await
+        .unwrap_or_else(|e| {
+            eprintln!(
+                "error: could not prepare TLS certificate in {}: {e}",
+                cfg.data_dir
+            );
+            std::process::exit(1);
+        });
+    tokio::spawn(tls::keep_renewed(
+        tls.clone(),
+        cfg.data_dir.clone(),
+        cfg.tls_hosts.clone(),
+    ));
+
+    let addr = SocketAddr::from(([0, 0, 0, 0], cfg.port));
+    println!(
+        "listening on https://{addr} (cameras {:?}, certificate for {})",
+        cfg.cameras,
+        cfg.tls_hosts.join(", ")
+    );
+    let handle = axum_server::Handle::new();
+    tokio::spawn(shutdown_on_signal(handle.clone()));
+    let acceptor = RustlsAcceptor::new(tls).acceptor(tls::Limited::new());
+    let mut server = axum_server::bind(addr).acceptor(acceptor).handle(handle);
+    let http = server.http_builder();
+    http.http1()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_TIMEOUT);
+    // Not offered, but a client can still start HTTP/2 unasked.
+    http.http2()
+        .timer(TokioTimer::new())
+        .keep_alive_interval(HEADER_TIMEOUT)
+        .max_concurrent_streams(16);
+    if let Err(e) = server.serve(app.into_make_service()).await {
+        eprintln!("error: server stopped: {e}");
+        std::process::exit(1);
+    }
+    state_devices.flush();
+    println!("stopped");
+}
+
+/// Stops the server on Ctrl+C or SIGTERM (`docker stop`). As PID 1 in a container
+/// the process would otherwise ignore SIGTERM and be killed after the grace period.
+/// Open streams are closed at once; dropping them kills their ffmpeg processes.
+async fn shutdown_on_signal(handle: axum_server::Handle) {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let term = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(_) => std::future::pending().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+    tokio::select! {
+        () = ctrl_c => {},
+        () = term => {},
+    }
+    println!("shutting down");
+    handle.shutdown();
+}
