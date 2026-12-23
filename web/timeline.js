@@ -42,6 +42,6 @@ export function zoomInto(group, scale, width) {
 export const clampScale = (scale, width) => Math.min(maxScale, Math.max(fit(width), scale));
 
 /** Hours between labels, so that they are never closer than `room` pixels. */
-export function labelStep(scale, room = 56) {
+export function labelStep(scale, room = 64) {
   return [1 / 12, 1 / 4, 1 / 2, 1, 2, 3, 6, 12].find(h => h * 3600 * scale >= room) ?? 12;
 }

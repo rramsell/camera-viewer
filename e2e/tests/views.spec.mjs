@@ -53,7 +53,7 @@ test('recordings, timeline and player', async ({ page, open }) => {
   await page.locator('.recording').first().click();
   await playing(page);
   await accessible(page);
-  expect(await page.locator('#stamp').textContent()).toMatch(/^Thu 10 Dec 2026, 08:00:0\d$/);
+  expect(await page.locator('#stamp').textContent()).toMatch(/^Dec 10, 2026, 8:00:0\d AM$/);
 });
 
 test('admin', async ({ page, open }) => {
@@ -97,7 +97,7 @@ test('keyboard only', async ({ page, open }) => {
   await expect(page.locator('.date[data-date="2026-12-06"]'), 'passes over grey days').toBeFocused();
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Enter');
-  await expect(page.locator('#date')).toHaveText('Sunday 13 December');
+  await expect(page.locator('#date')).toHaveText('Sunday, December 13');
   await expect(page.locator('.date[data-date="2026-12-13"]')).toBeFocused();
   await tabTo('.recording');
   await page.keyboard.press('Enter');

@@ -4,7 +4,7 @@
 
 import { $, canPlay, checkSignedIn, dropVideo, explainInto, el, openVideo, report, setIcon, setText, signedOut, socketUrl, toggleFull } from './dom.js';
 import { LatestSeek, Times, credit, isBuffered } from './playback.js';
-import { clock, dateAt, format, parse, position, shortDate } from './time.js';
+import { dateAt, format, parse, position, shortDate, shownClock } from './time.js';
 
 /** How long a paused player keeps its connection. */
 const PARK_AFTER = 30_000;
@@ -24,8 +24,8 @@ export function createPlayer({ onClose, onStep, onMove }) {
     if (!dragging) scrub.value = Math.floor(at - rec.start);
     const total = rec.end - rec.start;
     scrub.style.setProperty('--done', `${total ? (at - rec.start) / total * 100 : 0}%`);
-    scrub.setAttribute('aria-valuetext', clock(at));
-    setText($('stamp'), `${shortDate(dateAt(at))}, ${clock(at)}`);
+    scrub.setAttribute('aria-valuetext', shownClock(at));
+    setText($('stamp'), `${shortDate(dateAt(at))}, ${shownClock(at)}`);
     setText($('elapsed'), position(at - rec.start));
     setIcon($('play'), playing ? 'pause' : 'play');
     $('play').setAttribute('aria-label', playing ? 'Pause' : 'Play');

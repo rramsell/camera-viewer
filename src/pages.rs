@@ -163,9 +163,20 @@ pub async fn client_log(
     if !auth::is_authed(&state, &headers) {
         return StatusCode::UNAUTHORIZED;
     }
-    let msg: String = body.chars().take(500).collect();
-    eprintln!("browser: {msg}");
+    eprintln!("browser: {}", one_line(&body));
     StatusCode::NO_CONTENT
+}
+
+/// The start of a text from outside, unable to forge or hide lines in the log.
+pub fn one_line(text: &str) -> String {
+    // Besides control characters, the marks that reorder text and the two that some
+    // viewers take for the end of a line.
+    let harmful = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    let safe = text.chars().map(|c| if harmful(c) { ' ' } else { c });
+    safe.take(500).collect()
 }
 
 /// Bounds how long a request may take, including one whose body trickles in.
@@ -264,6 +275,15 @@ mod tests {
             config["cameras"][0]["name"],
             "</script><script>alert(1)</script>"
         );
+    }
+
+    #[test]
+    fn text_from_outside_stays_on_one_line_of_the_log() {
+        let forged = "oops\r\nlogin ok\u{1b}[2K\u{85}\u{2028}\u{202e}gnp.exe\tend\0";
+        let line = one_line(forged);
+        assert_eq!(line, "oops  login ok [2K   gnp.exe end ");
+        assert_eq!(one_line("Café 🎥: stalled"), "Café 🎥: stalled");
+        assert_eq!(one_line(&"\n".repeat(5000)).len(), 500);
     }
 
     #[test]

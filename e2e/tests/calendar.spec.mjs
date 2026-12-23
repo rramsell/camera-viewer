@@ -15,7 +15,7 @@ test('opens at the latest day, and grey days cannot be chosen @once', async ({ p
   await expect(page).toHaveURL(/date=2026-12-15/);
   await date(page, DAY).click();
   await expect(page).toHaveURL(new RegExp(`date=${DAY}`));
-  await expect(page.locator('#date')).toHaveText('Thursday 10 December');
+  await expect(page.locator('#date')).toHaveText('Thursday, December 10');
 });
 
 test('days still loading and days that failed are never grey @once', async ({ page, open, server }) => {
@@ -67,9 +67,9 @@ for (const timezoneId of ['Pacific/Apia', 'America/Los_Angeles', 'Asia/Kathmandu
     test.use({ timezoneId });
     test(`recorder times are the same in ${timezoneId} @once`, async ({ page, open }) => {
       await open(`/recordings?date=${DAY}`);
-      await expect(page.locator('#date')).toHaveText('Thursday 10 December');
-      await expect(page.locator('.recording time').first()).toHaveText('08:00:00');
-      await expect(page.locator('.recording time').last()).toHaveText('17:30:40'.replace('40', '00'));
+      await expect(page.locator('#date')).toHaveText('Thursday, December 10');
+      await expect(page.locator('.recording time').first()).toHaveText('8:00:00 AM');
+      await expect(page.locator('.recording time').last()).toHaveText('5:30:00 PM');
     });
   });
 }

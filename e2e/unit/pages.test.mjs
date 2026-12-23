@@ -27,13 +27,21 @@ test('times come back as written, whatever the zone and clock changes', () => {
 });
 
 test('dates and lengths in words', () => {
-  assert.equal(T.longDate('2026-12-10'), 'Thursday 10 December');
-  assert.equal(T.shortDate('2026-12-10'), 'Thu 10 Dec 2026');
+  assert.equal(T.longDate('2026-12-10'), 'Thursday, December 10');
+  assert.equal(T.shortDate('2026-12-10'), 'Dec 10, 2026');
   assert.equal(T.monthTitle('2026-02'), 'February 2026');
   assert.equal(T.addMonths('2026-12', 1), '2027-01');
   assert.equal(T.addMonths('2026-01', -1), '2025-12');
   assert.deepEqual([0, 35.9, 725, 3840].map(T.position), ['0:00', '0:35', '12:05', '1:04:00']);
   assert.deepEqual([0, 35, 60, 125, 3600, 3900].map(T.length), ['0 s', '35 s', '1 min', '2 min 5 s', '1 h', '1 h 5 min']);
+});
+
+test('times of day as people in the US write them', () => {
+  const shown = time => T.shownClock(T.parse(`2026-12-10T${time}`));
+  assert.deepEqual(['00:00:00', '03:04:25', '11:59:59', '12:00:00', '15:04:25', '23:59:59'].map(shown),
+    ['12:00:00 AM', '3:04:25 AM', '11:59:59 AM', '12:00:00 PM', '3:04:25 PM', '11:59:59 PM']);
+  assert.equal(T.shownClock(T.parse('2026-12-10T08:05:09') + 0.9), '8:05:09 AM');
+  assert.deepEqual([0, 6, 6.25, 12, 18, 24].map(h => T.hourLabel(h * 3600)), ['12 AM', '6 AM', '6:15 AM', '12 PM', '6 PM', '12 AM']);
 });
 
 test('today is the date on the wall, not in UTC', () => {
@@ -42,11 +50,10 @@ test('today is the date on the wall, not in UTC', () => {
 });
 
 test('weeks of a month', () => {
-  const monday = weeks('2026-12', 1);
-  assert.deepEqual(monday[0], [null, '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06']);
-  assert.equal(monday.length, 5);
-  assert.equal(weeks('2026-12', 0)[0][2], '2026-12-01');
-  assert.equal(weeks('2026-02', 0).length, 4);
+  const december = weeks('2026-12');
+  assert.deepEqual(december[0], [null, null, '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05'], 'from Sunday');
+  assert.equal(december.length, 5);
+  assert.equal(weeks('2026-02').length, 4);
   assert.equal(weeks('2024-02').flat().filter(Boolean).length, 29);
 });
 
@@ -127,7 +134,7 @@ test('a recording over midnight stays inside the day', () => {
 });
 
 test('labels keep their distance', () => {
-  for (const scale of [fit(328), fit(1200), 0.05, maxScale]) assert.ok(labelStep(scale) * 3600 * scale >= 56 || labelStep(scale) === 12);
+  for (const scale of [fit(328), fit(1200), 0.05, maxScale]) assert.ok(labelStep(scale) * 3600 * scale >= 64 || labelStep(scale) === 12);
   assert.equal(labelStep(fit(328)), 6);
 });
 

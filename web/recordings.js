@@ -7,14 +7,9 @@ import { $, el, explainInto, getJson, setText } from './dom.js';
 import { createPlayer } from './player.js';
 import { dayView, latestDay, merge, weeks } from './calendar.js';
 import { TARGET, clampScale, fit, labelStep, layout, zoomInto } from './timeline.js';
-import { WEEKDAYS, addMonths, clock, format, length, longDate, monthTitle, parse, startOfDay, today } from './time.js';
+import { WEEKDAYS, addMonths, format, hourLabel, length, longDate, monthTitle, parse, shownClock, startOfDay, today } from './time.js';
 
 const LOOKS = { yes: 'recordings', no: 'no recordings', future: 'not yet', loading: 'still loading', failed: 'couldn’t be loaded' };
-/** 0 is Sunday. Not every browser knows, and then it is Monday. */
-const FIRST_WEEKDAY = (() => {
-  const locale = new Intl.Locale(navigator.language);
-  return ((locale.getWeekInfo?.() ?? locale.weekInfo)?.firstDay ?? 1) % 7;
-})();
 
 export function createRecordings({ cameras }, router) {
   const names = new Map(cameras.map(c => [c.id, c.name]));
@@ -70,7 +65,7 @@ export function createRecordings({ cameras }, router) {
     $('month-on').disabled = month >= today().slice(0, 7);
     $('month-back').disabled = month <= '2000-01';
     const focused = document.activeElement?.dataset?.date;
-    $('days').replaceChildren(...weeks(month, FIRST_WEEKDAY).flat().map(d => {
+    $('days').replaceChildren(...weeks(month).flat().map(d => {
       if (!d) return el('span');
       const { look, selectable } = dayView(d, options);
       return el('button', {
@@ -175,7 +170,7 @@ export function createRecordings({ cameras }, router) {
     $('list').replaceChildren(...loading ? [1, 2, 3, 4].map(() => el('li', { className: 'skeleton' })) : list.map(r => {
       const key = keyOf(r);
       return el('li', {}, el('button', { className: 'recording', data: { key }, aria: { current: key === playKey ? 'true' : undefined }, on: { click: () => openPlayer(r) } },
-        el('time', { textContent: clock(r.start) }), el('span', { className: 'name', textContent: r.name }), el('span', { className: 'quiet', textContent: length(r.end - r.start) })));
+        el('time', { textContent: shownClock(r.start) }), el('span', { className: 'name', textContent: r.name }), el('span', { className: 'quiet', textContent: length(r.end - r.start) })));
     }));
     if (focused) $('list').querySelector(`[data-key="${focused}"]`)?.focus({ preventScroll: true });
     showTimeline();
@@ -205,15 +200,14 @@ export function createRecordings({ cameras }, router) {
     marks.style.width = `${86400 * scale}px`;
     const hours = labelStep(scale), nodes = [];
     for (let h = 0; h <= 24; h += hours) {
-      const label = el('span', { className: 'hour', textContent: clock(Math.round(h * 3600)).slice(0, 5) });
-      if (h === 24) label.textContent = '24:00';
+      const label = el('span', { className: 'hour', textContent: hourLabel(Math.round(h * 3600)) });
       label.style.left = `${h * 3600 * scale}px`;
       nodes.push(label);
     }
     const list = shown().map(r => ({ ...r, whole: r, start: r.start - day.midnight, end: r.end - day.midnight }));
     for (const group of layout(list, scale)) {
       const { items, left, right } = group, first = items[0];
-      const what = items.length > 1 ? `${items.length} recordings from ${clock(items[0].whole.start)}` : `${first.name}, ${clock(first.whole.start)}, ${length(first.end - first.start)}`;
+      const what = items.length > 1 ? `${items.length} recordings from ${shownClock(items[0].whole.start)}` : `${first.name}, ${shownClock(first.whole.start)}, ${length(first.end - first.start)}`;
       const button = el('button', { className: items.length > 1 ? 'mark group' : 'mark', title: what, aria: { label: what, current: items.some(r => keyOf(r.whole) === playKey) ? 'true' : undefined },
         on: { click: () => chooseGroup(group) } });
       button.style.left = `${left}px`;
@@ -319,7 +313,7 @@ export function createRecordings({ cameras }, router) {
     const left = JSON.parse(sessionStorage.getItem('left') ?? 'null');
     sessionStorage.removeItem('left');
     player.load(r, left?.play === playKey ? left.at : r.start);
-    document.title = `${r.name}, ${clock(r.start)} · Home Cameras`;
+    document.title = `${r.name}, ${shownClock(r.start)} · Home Cameras`;
     showNeighbours();
   }
 
@@ -354,7 +348,7 @@ export function createRecordings({ cameras }, router) {
 
   $('month-back').addEventListener('click', () => changeMonth(-1));
   $('month-on').addEventListener('click', () => changeMonth(1));
-  for (let i = 0; i < 7; i++) $('weekdays').append(el('span', { textContent: WEEKDAYS[(FIRST_WEEKDAY + i) % 7][0] }));
+  for (let i = 0; i < 7; i++) $('weekdays').append(el('span', { textContent: WEEKDAYS[i][0] }));
 
   function stopLoading() {
     clearTimeout(monthTimer);

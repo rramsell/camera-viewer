@@ -3,11 +3,11 @@
 
 import { dateOf, dayNumber, daysInMonth, weekday } from './time.js';
 
-/** The weeks of a month (YYYY-MM), with null for days outside it. */
-export function weeks(month, firstWeekday = 1) {
+/** The weeks of a month (YYYY-MM), from Sunday, with null for days outside it. */
+export function weeks(month) {
   const first = `${month}-01`;
   const [y, m] = month.split('-').map(Number);
-  const cells = Array((weekday(first) - firstWeekday + 7) % 7).fill(null);
+  const cells = Array(weekday(first)).fill(null);
   for (let d = 0; d < daysInMonth(y, m); d++) cells.push(dateOf(dayNumber(first) + d));
   while (cells.length % 7) cells.push(null);
   return Array.from({ length: cells.length / 7 }, (_, i) => cells.slice(i * 7, i * 7 + 7));

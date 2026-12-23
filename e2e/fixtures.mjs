@@ -63,8 +63,8 @@ export const test = base.extend({
 export const video = page => page.locator('#player-screen video');
 /** Seconds of the DVR's day on the player's display. */
 export async function shownTime(page) {
-  const [h, m, s] = (await page.locator('#stamp').textContent()).split(', ')[1].split(':').map(Number);
-  return h * 3600 + m * 60 + s;
+  const [, h, m, s, half] = (await page.locator('#stamp').textContent()).match(/(\d+):(\d\d):(\d\d) ([AP])M$/);
+  return (h % 12 + (half === 'P' ? 12 : 0)) * 3600 + m * 60 + Number(s);
 }
 export const playing = page => expect.poll(() => video(page).evaluate(v => !v.paused && v.currentTime > 0.3 && v.videoWidth).catch(() => false)).toBe(1280);
 export const PLAY = `/recordings?date=${DAY}&play=1@${DAY}T08:00:00`;

@@ -162,7 +162,7 @@ main { padding: var(--top) var(--right) calc(var(--bar) + var(--bottom)) var(--l
 #day-notes:empty { display: none; }
 .list { margin: 0 -8px; }
 .recording { width: 100%; min-height: 52px; padding: 0 8px; border-radius: 10px; display: flex; align-items: center; gap: 14px; text-align: left; }
-.recording time { font-weight: 600; font-variant-numeric: tabular-nums; }
+.recording time { min-width: 6.3em; font-weight: 600; font-variant-numeric: tabular-nums; }
 .recording .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--quiet); }
 .recording[aria-current] { background: var(--tint); }
 .recording[aria-current] time, .recording[aria-current] .name { color: var(--accent); }

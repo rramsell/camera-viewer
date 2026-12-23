@@ -26,6 +26,6 @@ export default defineConfig({
   timeout: 45_000,
   expect: { timeout: 10_000 },
   reporter: 'list',
-  use: { browserName: 'chromium', ignoreHTTPSErrors: true, trace: 'off', locale: 'en-GB', timezoneId: 'America/New_York' },
+  use: { browserName: 'chromium', ignoreHTTPSErrors: true, trace: 'off', locale: 'en-US', timezoneId: 'America/New_York' },
   projects: Object.keys(sizes).flatMap(name => [project(name, 'dark'), project(name, 'light')]),
 });

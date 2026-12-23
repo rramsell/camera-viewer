@@ -12,7 +12,7 @@ function lastUsed(seconds) {
   return `Active ${words.format(-Math.round(ago / 86400), 'day')}`;
 }
 
-const day = seconds => new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }).format(seconds * 1000);
+const day = seconds => new Intl.DateTimeFormat('en-US', { day: 'numeric', month: 'short', year: 'numeric' }).format(seconds * 1000);
 
 export function createAdmin() {
   const box = $('devices');

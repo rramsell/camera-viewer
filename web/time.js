@@ -37,7 +37,7 @@ export function parse(text) {
 export const dateAt = t => dateOf(Math.floor(t / DAY));
 export const startOfDay = date => dayNumber(date) * DAY;
 
-/** HH:MM:SS */
+/** HH:MM:SS, as in the API and in addresses. People are shown `shownClock`. */
 export function clock(t) {
   const s = Math.floor(t) % DAY;
   return `${pad(Math.floor(s / 3600))}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`;
@@ -45,19 +45,28 @@ export function clock(t) {
 
 export const format = t => `${dateAt(t)}T${clock(t)}`;
 
+/** "3:04:25 PM" */
+export function shownClock(t) {
+  const [h, m, s] = clock(t).split(':');
+  return `${h % 12 || 12}:${m}:${s} ${h < 12 ? 'AM' : 'PM'}`;
+}
+
+/** "6 AM" or "6:15 AM", for a time of day in seconds. Midnight at either end is 12 AM. */
+export const hourLabel = t => shownClock(t).replace(/:\d\d /, ' ').replace(':00 ', ' ');
+
 /** 0 is Sunday. 2000-01-01 was a Saturday. */
 export const weekday = date => (dayNumber(date) + 6) % 7;
 
-/** "Thursday 10 December" */
+/** "Thursday, December 10" */
 export function longDate(date) {
   const [, m, d] = date.split('-').map(Number);
-  return `${WEEKDAYS[weekday(date)]} ${d} ${MONTHS[m - 1]}`;
+  return `${WEEKDAYS[weekday(date)]}, ${MONTHS[m - 1]} ${d}`;
 }
 
-/** "Thu 10 Dec 2026" */
+/** "Dec 10, 2026" */
 export function shortDate(date) {
   const [y, m, d] = date.split('-').map(Number);
-  return `${WEEKDAYS[weekday(date)].slice(0, 3)} ${d} ${MONTHS[m - 1].slice(0, 3)} ${y}`;
+  return `${MONTHS[m - 1].slice(0, 3)} ${d}, ${y}`;
 }
 
 export const monthTitle = month => `${MONTHS[Number(month.slice(5, 7)) - 1]} ${month.slice(0, 4)}`;
