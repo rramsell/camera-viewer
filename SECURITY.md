@@ -21,6 +21,14 @@ only the latest version is supported.
   used for recordings: it sends the DVR password in a form anyone on that network can
   read.
 
+## Signed-in devices
+
+- A trusted device stays signed in, so whoever holds it unlocked can watch, play and save.
+  Removing devices and renaming cameras need the web password again after 10 minutes, so
+  a phone that was found cannot lock the others out. Signing itself out never does.
+- For a lost phone, see [the README](README.md#if-a-phone-is-lost).
+- Wrong passwords count towards one limit, at sign-in and in Admin.
+
 ## The Proton session
 
 `just proton-login` stores a session that can reach **the whole Proton account's Drive**,
@@ -41,6 +49,15 @@ not only the folder for recordings. Proton offers no narrower one.
   which works from anywhere, then run `just proton-logout`.
 - Proton's tool is downloaded at a pinned version, and the build stops if its SHA-512
   differs. It is closed off from everything but the internet and the viewer.
+- Besides the session, the tool keeps a cache and a log in the same volume: encrypted entries
+  and Proton's own numbers for files and folders, times and rough sizes. In a real upload,
+  no video, file name, e-mail address, sign-in link or readable session was found there.
+  The viewer's `data` volume does list the saves, with camera names and times.
 - It has no switch for telemetry. It follows the privacy settings of the Proton account as
   they were at sign-in, so turn them off first. Its crash reporter starts before it
   has read them.
+
+## Checks
+
+[docs/CHECKS.md](docs/CHECKS.md) names the test that proves each security requirement.
+`just audit` looks for known problems in the dependencies.

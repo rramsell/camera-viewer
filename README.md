@@ -35,6 +35,18 @@ docker compose build viewer && docker compose run --rm setup
 docker compose up --build -d viewer uploader
 ```
 
+You need the DVR's address on your network and a login for it. `just setup` asks for each
+setting in turn and can be run again at any time: Enter keeps what is there. Everything is in
+`.env`, which holds passwords, so never share it or commit it.
+
+Then, if you want them:
+
+1. [Tailscale](#remote-access-with-tailscale), to use it from phones and away from home.
+2. [Proton Drive](#saving-to-proton-drive), to keep recordings that the DVR would delete.
+
+On a phone, open the Tailscale address in Chrome, sign in with **Trust this device**, and
+choose **Add to Home screen**.
+
 ## Commands
 
 | Command        | Description                                              |
@@ -50,6 +62,7 @@ docker compose up --build -d viewer uploader
 | `just serve`   | Publish on this machine's Tailscale name                 |
 | `just unserve` | Stop publishing on Tailscale                             |
 | `just check`   | Format, lint and test (needs Rust and ffmpeg)            |
+| `just audit`   | Look for known problems in the dependencies              |
 | `just e2e`     | Test the pages in Chromium (also needs Node 22)          |
 | `just shots`   | Take pictures of every view, with invented recordings    |
 | `just containers` | Test the real images with a fake DVR and a fake Proton |
@@ -84,6 +97,55 @@ the camera. Long ones are sent in parts of about 250 MB.
 - Video passes through the uploader's memory only and is never written to this machine's disk.
 - Nothing in Proton Drive is ever deleted, moved or shared by this program.
 
+## Admin
+
+**Admin** starts with what needs attention, if anything. Below that are the saves, the cameras,
+the recorder and the signed-in devices, with technical facts behind **Details**. It shows
+what was last seen and never starts a camera or logs in to the DVR by itself.
+
+- **Rename** changes how a camera is shown. Files in Proton Drive keep their names.
+- **Restart** appears while a camera is streaming, and starts its stream anew.
+- Renaming and removing devices ask for the web password again after 10 minutes.
+
+## Updating
+
+```sh
+git log -1 --oneline   # note this down: it is the version to go back to
+git pull
+just up
+```
+
+Settings, signed-in devices, saves and the Proton session are kept. Saves that were under way
+carry on. Read what changed before you update: `git log --oneline ORIG_HEAD..` after pulling.
+
+## Going back to the previous version
+
+```sh
+just down
+git checkout VERSION   # the one noted before updating
+just up
+```
+
+This keeps the volumes, so nothing has to be set up again. Never add `-v` to
+`docker compose down`: it deletes them, and with them the Proton session, the list of saves and
+the signed-in devices. To return to the newest version: `git checkout main`, then `just up`.
+
+A version from before saving to Proton Drive has no uploader. Saves then wait until you
+are back on a newer one.
+
+## If a phone is lost
+
+1. On another device, open **Admin**, find the phone under **Signed-in devices** and choose
+   **Remove**. It is signed out at once, also while it is watching.
+2. Remove it from your tailnet in the Tailscale admin console, so that it can't reach the
+   viewer at all.
+3. If someone may know the web password, or you have no other device at hand, run `just setup`
+   on the computer that runs the viewer, enter a new one, then `just restart`. That signs
+   every device out.
+
+The phone holds no DVR password, no Proton session and no recordings, unless you saved a
+picture on it.
+
 ## Configuration
 
 `just setup` writes these to `.env`:
@@ -95,7 +157,7 @@ the camera. Long ones are sent in parts of about 250 MB.
 | `DVR_USER`    | `admin`            | DVR username                                         |
 | `DVR_PASS`    |                    | DVR password                                         |
 | `CAMERAS`     | `1,2,3`            | DVR channels to show                                 |
-| `NAMES`       |                    | Display names, e.g. `1=Garage,2=Garden`          |
+| `NAMES`       |                    | Display names, e.g. `1=Garage,2=Garden`; a name given in Admin comes first |
 | `UI_PASSWORD` |                    | Password for the web page, 12+ characters (required) |
 | `TLS_HOSTS`   | `localhost,127.0.0.1` | Names and IPs in the self-signed certificate      |
 | `STREAM`      | `main`             | Default quality: `main` (HD) or `sub` (low-res)      |
@@ -105,7 +167,8 @@ the camera. Long ones are sent in parts of about 250 MB.
 ## Sign-in
 
 Ticking **Trust this device** keeps that browser signed in, including across
-restarts. Signed-in devices are listed and can be removed under **Admin**. Other sign-ins end when the browser closes, or after 12 hours. Changing the
+restarts. Signed-in devices are listed and can be removed under **Admin**.
+Other sign-ins end when the browser closes, or after 12 hours. Changing the
 web password signs every device out. After ten wrong passwords in a row, new
 sign-ins are limited to two attempts a minute; signed-in devices are unaffected.
 
@@ -119,6 +182,8 @@ src/
   auth.rs       sign-in, sign-out and the list of devices
   limit.rs      rate limiting
   files.rs      private, crash-safe file writes
+  cameras.rs    the cameras' names, and starting a stream anew
+  health.rs     what Admin shows about how things are going
   devices.rs    persistent signed-in device store
   stream.rs     WebSocket video relay for each viewer
   feed.rs       one shared ffmpeg per camera and quality
@@ -149,7 +214,7 @@ assets/         app icons
 - The image builds a minimal static ffmpeg (RTSP and H.264 in, MP4 and JPEG out) on first
   build; this takes about a minute and is cached afterwards. It builds for
   `linux/arm64` (Raspberry Pi) as well.
-- Certificates, signed-in devices and the list of saves are stored in the `data` Docker
+- Certificates, signed-in devices, camera names and the list of saves are stored in the `data` Docker
   volume, and the Proton session in the `proton` volume.
 
 ## License
