@@ -193,9 +193,13 @@ async fn plays_every_frame_from_the_time_asked_for() {
     assert_eq!(frames[0].time - asked, fake::KEYFRAME_OFFSET);
     assert!(playback.next_frame().await.unwrap().is_none(), "still over");
 
+    let received = fake.received.lock().unwrap().clone();
+    // Whether one is due before the end depends on how fast this ran.
+    let keepalive = (0x20, 0);
     let kinds: std::collections::BTreeSet<_> =
-        fake.received.lock().unwrap().iter().copied().collect();
-    assert_eq!(kinds.len(), 3, "login, open and data: {kinds:x?}");
+        received.into_iter().filter(|m| *m != keepalive).collect();
+    let login_open_and_data = [(0x1F, 0), (0x79, 0), (0x7A, 0x79)];
+    assert_eq!(kinds, login_open_and_data.into());
 }
 
 #[tokio::test]
