@@ -161,7 +161,7 @@ async fn main() {
 }
 
 /// Serves the site over TLS until `handle` is told to stop.
-async fn serve(cfg: &Config, app: Router, handle: axum_server::Handle) -> Result<(), String> {
+async fn serve(cfg: &Config, app: Router, handle: axum_server::Handle<SocketAddr>) -> Result<(), String> {
     // ring lacks post-quantum key exchange, which isn't needed for a LAN/Tailscale service.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -201,7 +201,7 @@ async fn serve(cfg: &Config, app: Router, handle: axum_server::Handle) -> Result
 
 /// Stops the server on Ctrl+C or SIGTERM. Open streams are closed at once; dropping
 /// them kills their ffmpeg processes.
-async fn shutdown_on_signal(handle: axum_server::Handle) {
+async fn shutdown_on_signal(handle: axum_server::Handle<SocketAddr>) {
     stop_signal().await;
     println!("shutting down");
     handle.shutdown();
