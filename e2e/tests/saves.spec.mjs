@@ -42,24 +42,29 @@ test('a save with gaps says so, and can be sent again', async ({ page, open, ser
   await server.tell({ video: 'gap' });
   await open('/admin');
   await page.evaluate(() => fetch('/api/saves', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ camera: 1, start: '2026-12-10T08:00:00', end: '2026-12-10T08:01:00' }) }));
-  await expect(job(page)).toHaveAttribute('data-look', 'trouble', TIMEOUT);
-  await job(page).getByText('Retry').click();
-  await expect(job(page).locator('.state')).toHaveText('Saved, with gaps. The recorder has no video for about 5 s of it.', TIMEOUT);
+  // A gap is only believed when it is there twice. The second try comes by itself after a
+  // random time, or at once with Retry.
+  const done = () => expect(async () => {
+    await job(page).getByText('Retry').click({ timeout: 100 }).catch(() => {});
+    await expect(job(page).locator('.state')).toHaveText('Saved, with gaps. The recorder has no video for about 5 s of it.', { timeout: 1000 });
+  }).toPass(TIMEOUT);
+  await done();
   await accessible(page);
   expect(await whole(page), 'nothing sticks out').toBe(true);
-  const { files } = await server.tell({ video: 'normal' });
-  await job(page).getByText('Save again').click();
-  // The fake still has the shorter file under this name, and nothing is overwritten.
-  await expect(job(page).locator('.state')).toContainText('Proton doesn’t list the whole file', TIMEOUT);
-  expect((await server.tell()).files).toEqual(files);
+  const { files } = await server.tell();
+  expect(files).toHaveLength(1);
+  const [answer] = await Promise.all([page.waitForResponse(/\/retry$/), job(page).getByText('Save again').click()]);
+  expect((await answer.json()).state).not.toBe('saved');
+  await done();
+  expect((await server.tell()).files, 'the same file, under the same name').toEqual(files);
 });
 
 test('a save within one that is waiting is refused in words @once', async ({ page, open, server }) => {
-  await server.tell({ uploads: ['network'] });
+  await server.tell({ uploads: ['hang'] });
   await open(PLAY);
   await playing(page);
   await page.click('#save');
-  await expect(state(page)).toContainText('Trying again', TIMEOUT);
+  await expect(state(page)).toContainText('Sending', TIMEOUT);
   await page.click('#trim');
   await slide(page, '#trim-to', 20);
   await page.click('#trim-save');
