@@ -3,6 +3,13 @@
 import { $, canPlay, checkSignedIn, dropVideo, el, openVideo, report, setText, signedOut, socketUrl, toast, toggleFull } from './dom.js';
 
 const CODECS = ['avc1.640028', 'avc1.4D4028', 'avc1.640032', 'avc1.42E01E'];
+/** Seconds without a new picture until the connection is given up, though it is open. */
+const STALLED = 5;
+/** The same before the first picture, which takes up to 6 s at low quality. */
+const NEVER_STARTED = 12;
+/** Seconds that the picture must move after a stall before it is called live again. */
+const TRUSTED = 3;
+
 const WORDS = { connecting: 'Connecting', playing: 'Live', retry: 'Reconnecting', error: 'Not available' };
 
 export function createLive({ cameras, codec: serverCodec }) {
@@ -12,6 +19,7 @@ export function createLive({ cameras, codec: serverCodec }) {
   let quality = localStorage.getItem('quality') === 'sub' ? 'sub' : 'main';
   let current = cameras.find(c => c.id === Number(localStorage.getItem('camera'))) ?? cameras[0];
   let run = null, retryTimer = null, retries = 0, pictureTimer = null, active = false;
+  let doubtful = false;
 
   function status(state, message = 'Connecting…') {
     stage.dataset.state = state;
@@ -42,7 +50,7 @@ export function createLive({ cameras, codec: serverCodec }) {
     stop();
     if (!canPlay(codec)) { status('error', 'This browser can’t play the video'); return; }
     if (!retries) status('connecting');
-    const my = { queue: [], buffer: null, socket: null };
+    const my = { queue: [], buffer: null, socket: null, started: false, at: 0, still: 0, moving: 0 };
     const live = () => run === my;
     Object.assign(my, openVideo(source => {
       if (!live()) return;
@@ -60,12 +68,39 @@ export function createLive({ cameras, codec: serverCodec }) {
     }));
     run = my;
     my.video.autoplay = true;
-    my.video.addEventListener('playing', () => { if (live()) { retries = 0; status('playing'); } });
+    my.video.addEventListener('playing', () => {
+      my.started = true;
+      // What the server had kept plays even if nothing new comes, so wait and see.
+      if (live() && !doubtful) { retries = 0; status('playing'); }
+    });
     my.video.addEventListener('error', () => {
       if (live()) retry(`video error ${my.video.error?.code} ${my.video.error?.message}`);
     });
     poster.after(my.video);
   }
+
+  /**
+   * Once a second: a connection can go silent without closing, which leaves the last
+   * picture standing. This counts its own turns instead of reading a clock, so that a
+   * phone that was asleep is not taken for one that has waited all that time.
+   */
+  function watch() {
+    if (!run) return;
+    const { currentTime } = run.video;
+    const moved = run.started && currentTime !== run.at;
+    run.at = currentTime;
+    run.still = moved ? 0 : run.still + 1;
+    run.moving = moved ? run.moving + 1 : 0;
+    if (run.still >= (run.started ? STALLED : NEVER_STARTED)) {
+      doubtful = true;
+      retry('no new picture');
+    } else if (doubtful && run.moving >= TRUSTED) {
+      doubtful = false;
+      retries = 0;
+      status('playing');
+    }
+  }
+  setInterval(watch, 1000);
 
   function pump({ buffer, source, queue, video }) {
     if (!buffer || buffer.updating || source.readyState !== 'open') return;
@@ -92,6 +127,7 @@ export function createLive({ cameras, codec: serverCodec }) {
 
   function select(camera) {
     current = camera;
+    doubtful = false;
     localStorage.setItem('camera', camera.id);
     retries = 0;
     setText($('live-name'), camera.name);

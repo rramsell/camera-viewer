@@ -79,6 +79,74 @@ test('reconnects by itself @once', async ({ page, open }) => {
   expect(sockets.length).toBe(2);
 });
 
+/** Lets the test hold back what the server sends, while every connection stays open. */
+async function silence(page, quiet) {
+  const state = { quiet, sockets: 0 };
+  await page.routeWebSocket(/\/ws\/\d/, s => {
+    state.sockets++;
+    s.connectToServer().onMessage(m => { if (!state.quiet) s.send(m); });
+  });
+  return state;
+}
+
+test('a picture that stands still is not called live @once', async ({ page, open }) => {
+  const net = await silence(page, false);
+  await open('/');
+  await live(page);
+  net.quiet = true;
+  const since = Date.now();
+  await expect(page.locator('#live-status')).toHaveText('Reconnecting');
+  expect(Date.now() - since).toBeGreaterThan(3000);
+  expect(Date.now() - since).toBeLessThan(8000);
+  net.quiet = false;
+  await live(page);
+  expect(net.sockets).toBe(2);
+  await page.waitForTimeout(6500);
+  await expect(stage(page), 'it stays live').toHaveAttribute('data-state', 'playing');
+  expect(net.sockets).toBe(2);
+});
+
+test('old video that is sent again is not called live either @once', async ({ page, open }) => {
+  let sockets = 0;
+  await page.routeWebSocket(/\/ws\/\d/, s => {
+    const mine = ++sockets;
+    let sent = 0;
+    // From the second on: the first second of video, then nothing.
+    s.connectToServer().onMessage(m => { if (mine === 1 ? sent++ < 20 : sent++ < 6) s.send(m); });
+  });
+  await open('/');
+  await live(page);
+  await expect(stage(page)).toHaveAttribute('data-state', 'retry');
+  const states = await page.evaluate(() => new Promise(done => {
+    const seen = new Set(), stage = document.getElementById('stage');
+    new MutationObserver(() => seen.add(stage.dataset.state)).observe(stage, { attributeFilter: ['data-state'] });
+    setTimeout(() => done([...seen]), 8000);
+  }));
+  expect(sockets).toBeGreaterThan(1);
+  expect(states).not.toContain('playing');
+});
+
+test('a slow start and waking up are not taken for a stall @once', async ({ page, open }) => {
+  const net = { sockets: 0 }, held = [];
+  await page.routeWebSocket(/\/ws\/\d/, s => {
+    net.sockets++;
+    let ready = false;
+    s.connectToServer().onMessage(m => { if (ready) s.send(m); else held.push(m); });
+    setTimeout(() => { ready = true; held.splice(0).forEach(m => s.send(m)); }, 7000);
+  });
+  await open('/');
+  await page.waitForTimeout(6000);
+  await expect(stage(page)).toHaveAttribute('data-state', 'connecting');
+  await live(page);
+  expect(net.sockets).toBe(1);
+  await hide(page, true);
+  await page.waitForTimeout(6500);
+  expect(net.sockets, 'nothing happens while hidden').toBe(1);
+  await hide(page, false);
+  await live(page);
+  expect(net.sockets).toBe(2);
+});
+
 test('signed out while watching @once', async ({ page, open, server }) => {
   await open('/');
   await live(page);
