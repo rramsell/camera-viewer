@@ -248,3 +248,49 @@ async fn live_in_progress() {
         }
     }
 }
+
+/// How near the first and last frames come to the times asked for, for whole recordings
+/// and for parts of them. Decides when a save counts as complete.
+#[tokio::test]
+#[ignore = "needs the real DVR"]
+async fn live_edges() {
+    let (dvr, cameras) = real();
+    let found = recent(&dvr, &cameras, 4).await;
+    let slot = dvr.viewer_slot().await.unwrap();
+    // The newest may still be being written.
+    let short = found.iter().skip(3).filter(|(_, r)| length(r) <= 40);
+    let long = found.iter().skip(3).filter(|(_, r)| length(r) > 60).take(1);
+    let deadline = Instant::now() + Duration::from_secs(45);
+    for (cam, r) in long.chain(short.step_by(3)) {
+        let channel = Channel::of_camera(*cam).unwrap();
+        let third = time::Duration::seconds(length(r) / 3);
+        let edges = async |what, start, end| {
+            let mut p = dvr.play(&slot, channel, start, end).await.unwrap();
+            let mut frames: Vec<u64> = Vec::new();
+            while let Ok(Some(f)) = p.next_frame().await {
+                frames.push(f.time);
+            }
+            let from = |micros: Option<&u64>, t: PrimitiveDateTime| {
+                let at = micros.and_then(|m| clock::from_micros(*m));
+                at.map(|at| (at - t).as_seconds_f64())
+            };
+            println!(
+                "{what} {} s: first {:?}, last {:?}, longest gap {:?} ms",
+                (end - start).whole_seconds(),
+                from(frames.first(), start),
+                from(frames.last(), end),
+                frames
+                    .windows(2)
+                    .map(|w| w[1].saturating_sub(w[0]) / 1000)
+                    .max(),
+            );
+        };
+        tokio::join!(
+            edges("whole", r.start, r.end),
+            edges("part", r.start + third, r.end - third)
+        );
+        if Instant::now() > deadline {
+            break;
+        }
+    }
+}

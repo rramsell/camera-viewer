@@ -61,7 +61,7 @@ pub fn session_cookie(token: &str, trusted: bool) -> HeaderValue {
 }
 
 /// Compares in constant time, whatever the lengths, by comparing MACs under a one-off key.
-fn password_matches(given: &str, expected: &str) -> bool {
+pub fn same_secret(given: &str, expected: &str) -> bool {
     let key = hmac::Key::generate(hmac::HMAC_SHA256, &ring::rand::SystemRandom::new())
         .expect("the operating system's random number generator is available");
     let tag = hmac::sign(&key, expected.as_bytes());
@@ -141,7 +141,7 @@ pub async fn login_submit(
         let retry = [(header::RETRY_AFTER, "60")];
         return (StatusCode::TOO_MANY_REQUESTS, retry, Html(body)).into_response();
     }
-    if !password_matches(&form.password, &state.cfg.ui_password) {
+    if !same_secret(&form.password, &state.cfg.ui_password) {
         eprintln!("sign-in failed: wrong password");
         let body = login_html("<p class=\"err\" role=\"alert\">That password isn’t right.</p>");
         return (StatusCode::UNAUTHORIZED, Html(body)).into_response();
@@ -268,10 +268,10 @@ mod tests {
 
     #[test]
     fn password_comparison() {
-        assert!(password_matches("secret", "secret"));
-        assert!(!password_matches("secret", "secreT"));
-        assert!(!password_matches("secret", "secret!"));
-        assert!(!password_matches("", "secret"));
+        assert!(same_secret("secret", "secret"));
+        assert!(!same_secret("secret", "secreT"));
+        assert!(!same_secret("secret", "secret!"));
+        assert!(!same_secret("", "secret"));
     }
 
     #[test]

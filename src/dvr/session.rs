@@ -26,6 +26,7 @@ pub struct Dvr {
     pub timing: Timing,
     state: Mutex<State>,
     viewers: Arc<Semaphore>,
+    saves: Arc<Semaphore>,
 }
 
 struct State {
@@ -72,13 +73,23 @@ impl Dvr {
                 unanswered: 0,
             }),
             viewers: Arc::new(Semaphore::new(MAX_PLAYBACKS - KEPT_FOR_SAVES)),
+            saves: Arc::new(Semaphore::new(KEPT_FOR_SAVES)),
         })
     }
 
     /// Waits briefly for a place to play a recording, since a viewer who seeks opens
     /// a new playback just as the old one closes.
     pub async fn viewer_slot(&self) -> Result<Slot, DvrError> {
-        let permit = self.viewers.clone().acquire_owned();
+        self.slot(&self.viewers).await
+    }
+
+    /// The place kept for saving, which viewers can never take.
+    pub async fn save_slot(&self) -> Result<Slot, DvrError> {
+        self.slot(&self.saves).await
+    }
+
+    async fn slot(&self, places: &Arc<Semaphore>) -> Result<Slot, DvrError> {
+        let permit = places.clone().acquire_owned();
         match tokio::time::timeout(self.timing.slot, permit).await {
             Ok(Ok(permit)) => Ok(Slot { _permit: permit }),
             _ => Err(DvrError::Busy),

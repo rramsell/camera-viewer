@@ -10,14 +10,14 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::num::NonZeroU32;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ring::pbkdf2;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use crate::files::write_private;
+use crate::files::Writer;
 
 /// Browsers cap cookie lifetimes at 400 days.
 pub const TRUSTED_SECS: u64 = 400 * 24 * 3600;
@@ -86,62 +86,6 @@ pub struct Devices {
     removed: watch::Sender<()>,
 }
 
-/// Saves the device file on its own thread, so request handlers never wait for
-/// the disk. If several saves queue up, only the newest contents are written.
-struct Writer {
-    shared: Arc<(Mutex<WriterState>, Condvar)>,
-}
-
-#[derive(Default)]
-struct WriterState {
-    pending: Option<String>,
-    busy: bool,
-}
-
-impl Writer {
-    fn start(path: String) -> Self {
-        let shared = Arc::new((Mutex::new(WriterState::default()), Condvar::new()));
-        let thread_shared = shared.clone();
-        std::thread::Builder::new()
-            .name("devices-writer".into())
-            .spawn(move || {
-                let (lock, changed) = &*thread_shared;
-                loop {
-                    let json = {
-                        let mut state = changed
-                            .wait_while(lock.lock().unwrap(), |s| s.pending.is_none())
-                            .unwrap();
-                        state.busy = true;
-                        state.pending.take().unwrap_or_default()
-                    };
-                    if let Err(e) = write_private(&path, &json) {
-                        eprintln!("could not save signed-in devices to {path}: {e}");
-                    }
-                    lock.lock().unwrap().busy = false;
-                    changed.notify_all();
-                }
-            })
-            .expect("can start the devices writer thread");
-        Writer { shared }
-    }
-
-    fn submit(&self, json: String) {
-        let (lock, changed) = &*self.shared;
-        lock.lock().unwrap().pending = Some(json);
-        changed.notify_all();
-    }
-
-    /// Waits until everything submitted so far is on disk.
-    fn flush(&self) {
-        let (lock, changed) = &*self.shared;
-        drop(
-            changed
-                .wait_while(lock.lock().unwrap(), |s| s.pending.is_some() || s.busy)
-                .unwrap(),
-        );
-    }
-}
-
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -186,7 +130,7 @@ impl Devices {
         let devices = Devices {
             password,
             by_hash: Mutex::new(map),
-            writer: Writer::start(path.to_string()),
+            writer: Writer::start(path.to_string(), "signed-in devices"),
             removed: watch::Sender::new(()),
         };
         devices.save(&devices.by_hash.lock().unwrap());

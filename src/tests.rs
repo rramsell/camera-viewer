@@ -19,25 +19,36 @@ use crate::dvr::Timing;
 use crate::mp4::{Segment, Splitter};
 use crate::{router, AppState};
 
-const TOKEN: &str = "an-invented-token";
-const FIRST: &str = "start=2026-12-10T08:00:00&end=2026-12-10T08:00:20";
+pub const TOKEN: &str = "an-invented-token";
+pub const FIRST: &str = "start=2026-12-10T08:00:00&end=2026-12-10T08:00:20";
 
-struct Site {
-    fake: Arc<Fake>,
-    state: AppState,
-    host: String,
-    dir: std::path::PathBuf,
+pub struct Site {
+    pub fake: Arc<Fake>,
+    pub state: AppState,
+    pub host: String,
+    pub dir: std::path::PathBuf,
 }
 
 impl Drop for Site {
     fn drop(&mut self) {
         self.state.devices.flush();
+        self.state.saves.flush();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
 impl Site {
-    async fn start(name: &str, timing: Timing) -> Self {
+    pub async fn start(name: &str, timing: Timing) -> Self {
+        Self::start_with(name, timing, None, |_| {}).await
+    }
+
+    /// `uploader` is the host and token of one, and `change` can replace parts.
+    pub async fn start_with(
+        name: &str,
+        timing: Timing,
+        uploader: Option<(&str, &str)>,
+        change: impl FnOnce(&mut AppState),
+    ) -> Self {
         let fake = Fake::start().await;
         let dir = std::env::temp_dir().join(format!("cv-site-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -49,9 +60,14 @@ impl Site {
             "DVR_PASS" => Some(crate::dvr::fake::PASSWORD.into()),
             "CAMERAS" => Some("1,2".into()),
             "DATA_DIR" => dir.to_str().map(Into::into),
+            "NAMES" => Some("1=Front door,2=../../--help; rm -rf $HOME".into()),
+            "UPLOADER" => uploader.map(|u| u.0.into()),
+            "UPLOADER_TOKEN" => uploader.map(|u| u.1.into()),
             _ => None,
         });
-        let state = AppState::new(Arc::new(cfg), timing);
+        let mut state = AppState::new(Arc::new(cfg), timing);
+        change(&mut state);
+        tokio::spawn(state.saves.clone().run());
         state.devices.add(TOKEN, "test".into(), false);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let host = listener.local_addr().unwrap().to_string();
@@ -66,7 +82,7 @@ impl Site {
     }
 
     /// A plain GET. Returns the status, headers in lower case, and body.
-    async fn get(&self, path: &str, token: Option<&str>) -> (u16, String, String) {
+    pub async fn get(&self, path: &str, token: Option<&str>) -> (u16, String, String) {
         let mut stream = TcpStream::connect(&self.host).await.unwrap();
         let cookie = token.map_or(String::new(), |t| format!("Cookie: __Host-session={t}\r\n"));
         let request = format!(
@@ -81,14 +97,37 @@ impl Site {
         (status, head.to_lowercase(), body.to_string())
     }
 
-    async fn json(&self, path: &str) -> Value {
+    /// Sends JSON. Returns the status and the answer, or null if that is not JSON.
+    pub async fn post(
+        &self,
+        path: &str,
+        token: Option<&str>,
+        origin: &str,
+        body: &str,
+    ) -> (u16, Value) {
+        let mut stream = TcpStream::connect(&self.host).await.unwrap();
+        let cookie = token.map_or(String::new(), |t| format!("Cookie: __Host-session={t}\r\n"));
+        let request = format!(
+            "POST {path} HTTP/1.1\r\nHost: {}\r\n{cookie}Origin: {origin}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            self.host,
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut text = String::new();
+        let _ = stream.read_to_string(&mut text).await;
+        let (head, body) = text.split_once("\r\n\r\n").unwrap();
+        let body = serde_json::from_str(body).unwrap_or(Value::Null);
+        (head[9..12].parse().unwrap(), body)
+    }
+
+    pub async fn json(&self, path: &str) -> Value {
         let (status, head, body) = self.get(path, Some(TOKEN)).await;
         assert_eq!(status, 200, "{path}");
         assert!(head.contains("cache-control: no-store"));
         serde_json::from_str(&body).unwrap()
     }
 
-    async fn connect(&self, path: &str, token: &str, origin: &str) -> Result<Page, u16> {
+    pub async fn connect(&self, path: &str, token: &str, origin: &str) -> Result<Page, u16> {
         let url = format!("ws://{}{path}", self.host);
         let mut request = url.into_client_request().unwrap();
         let headers = request.headers_mut();
@@ -110,36 +149,36 @@ impl Site {
         }
     }
 
-    async fn play(&self, range: &str) -> Page {
+    pub async fn play(&self, range: &str) -> Page {
         let origin = format!("https://{}", self.host);
         let path = format!("/ws/playback/1?{range}");
         self.connect(&path, TOKEN, &origin).await.unwrap()
     }
 
-    async fn all_closed(&self) {
+    pub async fn all_closed(&self) {
         let open = || self.fake.playbacks.load(SeqCst);
         eventually("the playback closed", || open() == 0).await;
     }
 }
 
 /// The browser's side of a playback.
-struct Page {
+pub struct Page {
     socket: WebSocketStream<TcpStream>,
     splitter: Splitter,
     notes: Vec<Value>,
     bytes: usize,
-    samples: u32,
+    pub samples: u32,
     video: Vec<u8>,
 }
 
 impl Page {
-    async fn credit(&mut self, until: f64) {
+    pub async fn credit(&mut self, until: f64) {
         let text = json!({"type": "credit", "until": until}).to_string();
         self.socket.send(Message::text(text)).await.unwrap();
     }
 
     /// Reads until the socket closes, and returns the close code.
-    async fn finish(&mut self) -> u16 {
+    pub async fn finish(&mut self) -> u16 {
         loop {
             match self.next(Duration::from_secs(10)).await {
                 Some(None) => {}
@@ -150,7 +189,7 @@ impl Page {
     }
 
     /// Reads until nothing arrives for a while.
-    async fn drain(&mut self) {
+    pub async fn drain(&mut self) {
         while let Some(message) = self.next(Duration::from_millis(400)).await {
             assert_eq!(message, None, "closed early: {:?}", self.notes);
         }

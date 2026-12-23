@@ -47,6 +47,9 @@ pub struct Config {
     pub port: u16,
     pub data_dir: String,
     pub tls_hosts: Vec<String>,
+    /// Host and port of the uploader, and the secret it shares with the viewer.
+    pub uploader: String,
+    pub uploader_token: String,
 }
 
 impl Config {
@@ -92,6 +95,8 @@ impl Config {
             port: var("PORT", "47654").parse().unwrap_or(47654),
             data_dir: var("DATA_DIR", "/data"),
             tls_hosts: list(&var("TLS_HOSTS", "localhost,127.0.0.1")),
+            uploader: var("UPLOADER", "uploader:47655"),
+            uploader_token: var("UPLOADER_TOKEN", ""),
         }
     }
 

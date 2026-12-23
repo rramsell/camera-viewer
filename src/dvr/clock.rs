@@ -94,6 +94,20 @@ pub fn format_time(t: PrimitiveDateTime) -> String {
     )
 }
 
+/// Keeps a time as text in JSON.
+pub mod text {
+    use serde::{de::Error, Deserialize, Deserializer, Serializer};
+    use time::PrimitiveDateTime;
+
+    pub fn serialize<S: Serializer>(t: &PrimitiveDateTime, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&super::format_time(*t))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<PrimitiveDateTime, D::Error> {
+        super::parse_time(&String::deserialize(d)?).ok_or_else(|| D::Error::custom("not a time"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

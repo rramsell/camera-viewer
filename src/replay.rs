@@ -29,24 +29,17 @@ use tokio::time::{interval, timeout, Instant};
 
 use crate::config::Config;
 use crate::dvr::clock::{format_time, from_micros, parse_time};
-use crate::dvr::{Channel, Dvr, DvrError, Frame, Playback, Slot, MAX_FRAME};
+use crate::dvr::{Channel, DvrError, Frame};
 use crate::mp4::{Segment, Splitter};
 use crate::recordings::Starting;
+use crate::source::{frame_rate, read_opening, Place, Source};
 use crate::stream::{log_stderr, CLOSE_SIGNED_OUT, FAST_PROBE, SEND_TIMEOUT};
 use crate::{auth, AppState};
 
-/// How far before the last frame to reopen a recording. The DVR starts at the first
-/// keyframe after the time asked for, and they are a second apart.
-const REOPEN_BEFORE: time::Duration = time::Duration::seconds(2);
 /// Longer than any recording.
 const MAX_RANGE: time::Duration = time::Duration::hours(24);
 /// Seconds of video sent before the page first grants more, so that it starts sooner.
 const FIRST_CREDIT: f64 = 10.0;
-/// Frames used to measure the frame rate. Their times are rounded to about 33 ms,
-/// which over 16 gaps is just little enough to tell 15 a second from 14 or 16.
-const RATE_FRAMES: usize = 17;
-/// Used only for a recording too short to measure.
-const FALLBACK_RATE: u32 = 15;
 /// The page is told when video time and DVR time come this far apart, in seconds.
 const DRIFT: f64 = 0.5;
 /// A browser that answers no ping for this long is gone. While paused, nothing else
@@ -174,15 +167,8 @@ pub async fn ws_handler(
     };
     let ws = ws.max_message_size(4096).max_frame_size(4096);
     ws.on_upgrade(async move |socket| {
-        let source = Source {
-            dvr: state.recordings.dvr.clone(),
-            channel,
-            next: start,
-            end,
-            last: None,
-            slot: None,
-            open: None,
-        };
+        let dvr = state.recordings.dvr.clone();
+        let source = Source::new(dvr, Place::Viewer, channel, start, end);
         relay(&state, &token, cam, source, socket).await;
     })
 }
@@ -265,77 +251,6 @@ impl Viewer {
     }
 }
 
-/// A range of a recording, read through as many DVR connections as it takes.
-struct Source {
-    dvr: Arc<Dvr>,
-    channel: Channel,
-    /// Where to open the DVR's recording next.
-    next: PrimitiveDateTime,
-    end: PrimitiveDateTime,
-    /// The DVR's time of the last frame read, in microseconds.
-    last: Option<u64>,
-    /// Held while the DVR is being read, and given back during a long pause.
-    slot: Option<Slot>,
-    open: Option<Playback>,
-}
-
-impl Source {
-    /// The next frame, or `None` at the end. If the DVR drops the connection, tries
-    /// once more from where it was.
-    async fn frame(&mut self) -> Result<Option<Frame>, DvrError> {
-        let mut retried = false;
-        loop {
-            match self.read().await {
-                Err(DvrError::Lost) if !retried && self.last.is_some() => {
-                    retried = true;
-                    self.close();
-                }
-                Ok(Some(frame)) => {
-                    self.last = Some(frame.time);
-                    return Ok(Some(frame));
-                }
-                other => return other,
-            }
-        }
-    }
-
-    async fn read(&mut self) -> Result<Option<Frame>, DvrError> {
-        if let Some(playback) = &mut self.open {
-            return playback.next_frame().await;
-        }
-        let slot = match &mut self.slot {
-            Some(slot) => slot,
-            none => none.insert(self.dvr.viewer_slot().await?),
-        };
-        let playback = self.dvr.play(slot, self.channel, self.next, self.end);
-        let playback = self.open.insert(playback.await?);
-        // After reopening, the first frames have been seen before. They are the same
-        // every time, so the rest follow on exactly.
-        loop {
-            let frame = playback.next_frame().await?;
-            let seen = |f: &Frame| self.last.is_some_and(|last| f.time <= last);
-            if !frame.as_ref().is_some_and(seen) {
-                return Ok(frame);
-            }
-        }
-    }
-
-    /// Closes the DVR connection, to be opened again when the next frame is wanted.
-    fn close(&mut self) {
-        self.open = None;
-        let reached = self.last.and_then(from_micros);
-        if let Some(t) = reached.and_then(|t| t.replace_microsecond(0).ok()) {
-            self.next = (t - REOPEN_BEFORE).clamp(self.next, self.end);
-        }
-    }
-
-    /// Lets someone else use the DVR until the next frame is wanted.
-    fn release(&mut self) {
-        self.close();
-        self.slot = None;
-    }
-}
-
 async fn play(
     state: &AppState,
     cam: u32,
@@ -394,40 +309,6 @@ async fn play(
         send_video(stdout, ffmpeg, notes_in, viewer, &fed, started),
     )?;
     viewer.send(Note::End.message()).await
-}
-
-/// Reads enough frames to measure the frame rate, starting at a keyframe.
-async fn read_opening(source: &mut Source) -> Result<Vec<Frame>, Stop> {
-    let (mut frames, mut bytes) = (Vec::new(), 0);
-    while frames.len() < RATE_FRAMES && bytes < MAX_FRAME {
-        let Some(frame) = source.frame().await? else {
-            break;
-        };
-        if frame.key || !frames.is_empty() {
-            bytes += frame.data.len();
-            frames.push(frame);
-        }
-    }
-    Ok(frames)
-}
-
-/// Frames a second, from the frames' own times. Those are uneven (33, 66 and 100 ms
-/// apart at 15 a second), so only an average over many is any use.
-fn frame_rate(frames: &[Frame]) -> u32 {
-    let gaps = frames
-        .windows(2)
-        .map(|w| w[1].time.saturating_sub(w[0].time));
-    // Longer ones are breaks in the recording.
-    let (mut total, mut count) = (0, 0);
-    for gap in gaps.filter(|gap| (1..=1_000_000).contains(gap)) {
-        total += gap;
-        count += 1;
-    }
-    if total == 0 {
-        return FALLBACK_RATE;
-    }
-    let rate = (count * 1_000_000 + total / 2) / total;
-    u32::try_from(rate.clamp(1, 120)).unwrap_or(FALLBACK_RATE)
 }
 
 /// Moves frames from the DVR into ffmpeg, no faster than the page allows.
@@ -493,10 +374,14 @@ impl Feed {
     }
 }
 
+/// Raw H.264 has no times, and ffmpeg's guesses go wrong after the first keyframe
+/// interval, so they are set from the frame number. The DVR never reorders frames.
+pub fn even_times(rate: u32) -> String {
+    format!("setts=ts=N/{rate}/TB:duration=1/{rate}/TB")
+}
+
 fn spawn_ffmpeg(cfg: &Arc<Config>, cam: u32, rate: u32) -> std::io::Result<Child> {
-    // Raw H.264 has no times, and ffmpeg's guesses go wrong after the first keyframe
-    // interval, so they are set from the frame number. The DVR never reorders frames.
-    let times = format!("setts=ts=N/{rate}/TB:duration=1/{rate}/TB");
+    let times = even_times(rate);
     let rate = rate.to_string();
     let mut args = vec!["-hide_banner", "-loglevel", "error"];
     args.extend(["-f", "h264", "-framerate", &rate]);

@@ -14,12 +14,16 @@ mod files;
 mod limit;
 mod mp4;
 mod pages;
+mod problem;
 mod recordings;
 mod replay;
+mod saves;
 mod setup;
 mod snapshot;
+mod source;
 mod stream;
 mod tls;
+mod uploader;
 
 #[cfg(test)]
 mod e2e;
@@ -30,6 +34,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::extract::DefaultBodyLimit;
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::Redirect;
 use axum::routing::{get, post};
@@ -43,6 +48,7 @@ use dvr::{Dvr, Timing};
 use feed::Feeds;
 use limit::Limiter;
 use recordings::Recordings;
+use saves::Saves;
 use snapshot::Snapshots;
 
 /// Time allowed for a request's headers, and for an idle connection to be reused.
@@ -56,6 +62,7 @@ pub struct AppState {
     pub feeds: Arc<Feeds>,
     pub sign_ins: Arc<Limiter>,
     pub recordings: Arc<Recordings>,
+    pub saves: Arc<Saves>,
 }
 
 impl AppState {
@@ -70,6 +77,7 @@ impl AppState {
             snapshots: Arc::new(Snapshots::new(&cfg.cameras)),
             feeds: Feeds::new(cfg.clone()),
             sign_ins: Arc::new(auth::sign_in_limiter()),
+            saves: Saves::new(&cfg, &dvr),
             recordings: Recordings::new(dvr, &cfg.cameras),
             cfg,
         }
@@ -81,6 +89,13 @@ fn router(state: AppState) -> Router {
         .route("/api/devices", get(auth::devices_list))
         .route("/api/recordings", get(recordings::list_handler))
         .route("/api/recordings/days", get(recordings::days_handler))
+        .route(
+            "/api/saves",
+            get(saves::list_handler).post(saves::add_handler),
+        )
+        .route("/api/saves/{id}/retry", post(saves::retry_handler))
+        .route("/api/saves/{id}/cancel", post(saves::cancel_handler))
+        .layer(DefaultBodyLimit::max(4096))
         .route_layer(from_fn_with_state(state.clone(), auth::api));
     Router::new()
         .route("/", get(pages::index))
@@ -113,9 +128,14 @@ fn router(state: AppState) -> Router {
 
 #[tokio::main]
 async fn main() {
-    if std::env::args().nth(1).as_deref() == Some("setup") {
-        if let Err(e) = setup::run() {
-            eprintln!("setup failed: {e}");
+    let done = match std::env::args().nth(1).as_deref() {
+        Some("setup") => Some(setup::run().map_err(|e| format!("setup failed: {e}"))),
+        Some("uploader") => Some(uploader::run().await),
+        _ => None,
+    };
+    if let Some(result) = done {
+        if let Err(e) = result {
+            eprintln!("{e}");
             std::process::exit(1);
         }
         return;
@@ -124,7 +144,8 @@ async fn main() {
     let cfg = Arc::new(Config::from_env());
     let state = AppState::new(cfg.clone(), Timing::default());
     state.snapshots.warm_up(&cfg);
-    let state_devices = state.devices.clone();
+    let (devices, saves) = (state.devices.clone(), state.saves.clone());
+    tokio::spawn(saves.clone().run());
 
     let app = router(state);
 
@@ -134,7 +155,8 @@ async fn main() {
         eprintln!("error: {e}");
         std::process::exit(1);
     }
-    state_devices.flush();
+    devices.flush();
+    saves.flush();
     println!("stopped");
 }
 
@@ -177,10 +199,17 @@ async fn serve(cfg: &Config, app: Router, handle: axum_server::Handle) -> Result
         .map_err(|e| format!("server stopped: {e}"))
 }
 
-/// Stops the server on Ctrl+C or SIGTERM (`docker stop`). As PID 1 in a container
-/// the process would otherwise ignore SIGTERM and be killed after the grace period.
-/// Open streams are closed at once; dropping them kills their ffmpeg processes.
+/// Stops the server on Ctrl+C or SIGTERM. Open streams are closed at once; dropping
+/// them kills their ffmpeg processes.
 async fn shutdown_on_signal(handle: axum_server::Handle) {
+    stop_signal().await;
+    println!("shutting down");
+    handle.shutdown();
+}
+
+/// Waits for Ctrl+C or SIGTERM (`docker stop`). As PID 1 in a container the process
+/// would otherwise ignore SIGTERM and be killed after the grace period.
+pub async fn stop_signal() {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
     };
@@ -199,6 +228,4 @@ async fn shutdown_on_signal(handle: axum_server::Handle) {
         () = ctrl_c => {},
         () = term => {},
     }
-    println!("shutting down");
-    handle.shutdown();
 }

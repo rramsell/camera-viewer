@@ -43,6 +43,7 @@ unserve:
 check:
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
+    cargo build --quiet --example fake_proton
     cargo test --quiet
 
 # Test the pages in a browser, against a fake DVR (also requires Node 22)

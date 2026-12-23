@@ -66,6 +66,8 @@ pub struct Script {
     pub pictures: HashMap<u32, Vec<Vec<u8>>>,
     /// Extra bytes of padding in every frame, to move more data.
     pub padding: usize,
+    /// Seconds of video missing at the end, although the recording is listed as longer.
+    pub ends_early: u64,
 }
 
 pub struct Fake {
@@ -140,6 +142,7 @@ impl Fake {
                 refused_days: Vec::new(),
                 pictures: HashMap::new(),
                 padding: 0,
+                ends_early: 0,
             }),
             received: Mutex::default(),
             opened: Mutex::default(),
@@ -273,12 +276,12 @@ impl Fake {
         let (from, to) = (read_time(&body[12..]), read_time(&body[20..]));
         let _open = Open::new(&self.playbacks);
         self.opened.lock().unwrap().push((camera, from));
-        let (video, padding, pictures, recording) = {
+        let (video, padding, pictures, recording, missing) = {
             let s = self.script.lock().unwrap();
             let mut all = s.recordings.iter();
             let found = all.find(|r| r.0 == camera && r.1 <= from && r.2 >= from);
             let pictures = s.pictures.get(&camera).cloned().unwrap_or_default();
-            (s.video, s.padding, pictures, found.copied())
+            (s.video, s.padding, pictures, found.copied(), s.ends_early)
         };
         if let Video::Refuse(ack) = video {
             return stream.write_all(&reply(ack, 0x79, sequence, b"")).await;
@@ -307,7 +310,7 @@ impl Fake {
             return stream.write_all(&end_marker()).await;
         };
         let skip = (from - start).whole_seconds().unsigned_abs() * FPS;
-        let seconds = (to.min(end) - start).whole_seconds().unsigned_abs();
+        let seconds = (to.min(end) - start).whole_seconds().unsigned_abs() - missing;
         for n in skip..seconds * FPS {
             let data = match pictures.len() {
                 0 => h264::picture(n, padding),
