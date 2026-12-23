@@ -27,7 +27,13 @@ pub fn real() -> (Arc<Dvr>, Vec<u32>) {
         login_spacing: Duration::from_secs(3600),
         ..Timing::default()
     };
-    let dvr = Dvr::new(&cfg.dvr_host, cfg.dvr_port, &cfg.dvr_user, &cfg.dvr_pass, timing);
+    let dvr = Dvr::new(
+        &cfg.dvr_host,
+        cfg.dvr_port,
+        &cfg.dvr_user,
+        &cfg.dvr_pass,
+        timing,
+    );
     (dvr, cfg.cameras)
 }
 
