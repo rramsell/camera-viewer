@@ -75,6 +75,28 @@ async fn a_file_is_uploaded_once_and_checked() {
 }
 
 #[tokio::test]
+async fn a_file_whose_first_piece_is_tiny_is_still_an_mp4() {
+    let proton = FakeProton::start("tiny").await;
+    let all = whole(NAME);
+    let first = u32::from_be_bytes(all[..4].try_into().unwrap()) as usize;
+    let (start, rest) = all[4..].split_at(first);
+    for (n, at) in [1, 3, 4, 7, 8].into_iter().enumerate() {
+        let name = format!("{n}_tiny.mp4");
+        let pieces = [&start[..at], &start[at..]].map(Bytes::copy_from_slice);
+        let mut body = pieces.map(|p| [length(&p), p].concat()).concat();
+        body.extend(&rest[..rest.len() - NAME.len()]);
+        body.extend(name.as_bytes());
+        let (_, answer) = ask(&proton, TOKEN, "POST /save", &body).await;
+        assert!(answer["saved"].is_u64(), "after {at} bytes: {answer}");
+    }
+    // Too little to be anything.
+    let body = [&length(&Bytes::from("\0\0"))[..], b"\0\0", &ending(NAME)].concat();
+    let (_, answer) = ask(&proton, TOKEN, "POST /save", &body).await;
+    assert_eq!(answer, json!({"problem": "processing"}));
+    proton.assert_clean().await;
+}
+
+#[tokio::test]
 async fn every_failure_of_the_tool_has_its_name() {
     let proton = FakeProton::start("failures").await;
     for (behaviour, problem) in [

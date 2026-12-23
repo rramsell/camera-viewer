@@ -11,8 +11,13 @@ setup:
     docker compose build viewer
     docker compose run --rm setup
 
+# Older versions cannot keep the uploader away from this computer; see compose.yaml
+[private]
+docker-28:
+    @echo "Docker {{ if semver_matches(replace_regex(`docker version --format '{{.Server.Version}}'`, '[-+].*', ''), '>=28') == 'true' { 'is new enough' } else { error('Docker 28 or later is needed: update Docker, then try again') } }}"
+
 # Build and start the viewer, the uploader and its proxy in the background
-up:
+up: docker-28
     docker compose up --build -d viewer uploader proxy
 
 # Stop them
@@ -20,7 +25,7 @@ down:
     docker compose down
 
 # Restart them without rebuilding, with the current .env
-restart:
+restart: docker-28
     docker compose up -d --force-recreate viewer uploader proxy
 
 # Follow the logs

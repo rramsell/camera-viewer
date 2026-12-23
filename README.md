@@ -13,7 +13,9 @@ port 9000, and can save them to Proton Drive. The pages use a small [API](docs/A
 
 ## Requirements
 
-- [Docker](https://docs.docker.com/get-docker/) with Compose v2.24 or later
+- [Docker](https://docs.docker.com/get-docker/) 28 or later, with Compose v2.24 or later.
+  With an older Docker the uploader does not start, because it could reach the computer it
+  runs on.
 - [just](https://github.com/casey/just) (optional; each recipe is a plain `docker compose` command)
 - [Tailscale](https://tailscale.com/download) (optional, for access away from home)
 
@@ -120,7 +122,7 @@ just up
 ```
 
 Settings, signed-in devices, saves and the Proton session are kept. Saves that were under way
-carry on. Read what changed before you update: `git log --oneline ORIG_HEAD..` after pulling.
+carry on. If the uploader's log says `not started`, run `just down`, then `just up`. Read what changed before you update: `git log --oneline ORIG_HEAD..` after pulling.
 
 ## Going back to the previous version
 

@@ -107,11 +107,15 @@ volumes:
   proton:
 
 networks:
+  # `isolated` gives this computer no address on the network, which `internal` alone does. It
+  # needs Docker 28. Older ones may ignore it, so the uploader checks, and does not start.
   # Between the viewer and the uploader only.
   uploads:
     internal: true
+    driver_opts: { com.docker.network.bridge.gateway_mode_ipv4: isolated }
   # Between the uploader and the proxy only.
   way-out:
     internal: true
+    driver_opts: { com.docker.network.bridge.gateway_mode_ipv4: isolated }
   # The proxy's way to Proton.
   proton:

@@ -200,6 +200,38 @@ async function main() {
     assert.match(await get('cv-test_uploads', 'uploader'), /401 Unauthorized/);
   });
 
+  await step('the uploader does not reach the Docker host, and does not start where it could', async () => {
+    // On all addresses of the machine that Docker runs on. With Docker Desktop that is not
+    // this computer but the virtual machine in it.
+    const serve = 'use IO::Socket::INET; $| = 1; my $s = IO::Socket::INET->new(Listen => 9, LocalAddr => "0.0.0.0") or die; print $s->sockport, "\\n"; while (my $c = $s->accept) { close $c }';
+    const net = 'cv-test-open', near = 'cv-test-near', host = 'cv-test-host';
+    const inside = (name, script) => docker(['exec', name, 'bash', '-c', script]);
+    const opens = (name, address, port) => inside(name, `timeout 3 bash -c 'exec 3<>/dev/tcp/${address}/${port}' 2>/dev/null && echo open || echo closed`).then(t => t.trim());
+    try {
+      await docker(['run', '-d', '--name', host, '--network', 'host', '--init', '--entrypoint', 'perl', 'cv-test-dvr', '-e', serve]);
+      const port = await until('the host listens', async () => (await docker(['logs', host])).trim());
+      const addresses = (await inside(host, 'hostname -I')).split(/\s+/).filter(a => a.includes('.'));
+      const gateway = (await docker(['network', 'inspect', 'cv-test_default', '-f', '{{(index .IPAM.Config 0).Gateway}}'])).trim();
+      assert.ok(addresses.includes(gateway));
+      assert.equal(await opens('cv-test-dvr-1', gateway, port), 'open', 'an ordinary network does lead there');
+      const found = await Promise.all(addresses.map(a => opens('cv-test-uploader', a, port)));
+      assert.deepEqual(addresses.filter((_, n) => found[n] === 'open'), [], 'the uploader reaches the Docker host');
+      assert.match(await inside('cv-test-uploader', 'cat /proc/net/if_inet6 2>/dev/null; echo'), /^(\S+ +\S+ \S+ \S+ \S+ +lo\n)*\n$/, 'nor by IPv6');
+
+      // As with an older Docker, or on a network that was made without the setting.
+      await docker(['network', 'create', '--internal', net]);
+      await docker(['run', '-d', '--name', near, '--network', net, '--read-only', '--tmpfs', '/session:uid=10001,gid=10001,mode=0700', '--tmpfs', '/spool:uid=10001,gid=10001,mode=0700', '-e', `UPLOADER_TOKEN=${token}`, 'cv-test-uploader']);
+      const log = await until('it says something', async () => (await docker(['logs', near])).trim());
+      assert.match(log, /^not started: .*Docker 28 or later/);
+      assert.equal(await opens(near, '127.0.0.1', 47655), 'closed', 'it takes nothing');
+      const first = (await docker(['network', 'inspect', net, '-f', '{{(index .IPAM.Config 0).Gateway}}'])).trim();
+      assert.equal(await opens(near, first, port), 'open', 'without the setting it does lead there');
+    } finally {
+      await docker(['rm', '-f', near, host], { fails: true });
+      await docker(['network', 'rm', net], { fails: true });
+    }
+  });
+
   await step('the uploader gets out only through the proxy, and only to Proton', async () => {
     const [{ NetworkSettings: { Networks: nets } }, { NetworkSettings: { Networks: dvrNets } }] = JSON.parse(await docker(['inspect', 'cv-test-proxy', 'cv-test-dvr-1']));
     const dvr = Object.values(dvrNets)[0].IPAddress;

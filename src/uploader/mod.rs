@@ -3,6 +3,7 @@
 //! and keeps each in memory just long enough to upload it.
 
 pub mod cli;
+mod enclosed;
 pub mod framing;
 
 use std::path::{Path, PathBuf};
@@ -17,6 +18,7 @@ use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use bytes::BytesMut;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
@@ -129,6 +131,8 @@ impl Uploader {
         let mut unframer = Unframer::default();
         let mut body = body.into_data_stream();
         let (mut video, mut size) = (Vec::new(), 0);
+        // What has arrived until there is enough of it to see what it is.
+        let mut start = BytesMut::new();
         while let Some(data) = timeout(BODY_WAIT, body.next())
             .await
             .map_err(|_| Problem::Timeout)?
@@ -138,9 +142,16 @@ impl Uploader {
             unframer
                 .take(data, &mut video)
                 .map_err(|e| failed(e.into()))?;
-            for piece in video.drain(..) {
-                if size == 0 && piece.get(4..8) != Some(b"ftyp") {
-                    return Err(failed("it is not an MP4".into()));
+            for mut piece in video.drain(..) {
+                if size == 0 {
+                    start.extend_from_slice(&piece);
+                    if start.len() < 8 {
+                        continue;
+                    }
+                    if &start[4..8] != b"ftyp" {
+                        return Err(failed("it is not an MP4".into()));
+                    }
+                    piece = start.split().freeze();
                 }
                 size += piece.len() as u64;
                 let written = file.write_all(&piece).await;
@@ -148,6 +159,9 @@ impl Uploader {
             }
         }
         let name = unframer.name().ok_or(Problem::Short)?;
+        if size == 0 {
+            return Err(failed("it is not an MP4".into()));
+        }
         file.flush().await.map_err(|e| failed(e.to_string()))?;
         drop(file.into_std().await);
         let file = dir.join(name);
@@ -225,6 +239,11 @@ pub async fn run() -> Result<(), String> {
     if token.trim().len() < MIN_TOKEN {
         eprintln!("saving is not set up: run `just setup`, then `just up`");
         // Stopping would only make Docker start it again and again.
+        crate::stop_signal().await;
+        return Ok(());
+    }
+    if enclosed::host_is_near().await {
+        eprintln!("{}", enclosed::REFUSAL);
         crate::stop_signal().await;
         return Ok(());
     }

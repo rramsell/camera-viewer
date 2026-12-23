@@ -22,8 +22,13 @@ only the latest version is supported.
   read.
 - The viewer's container has to reach the DVR, so it is on an ordinary Docker network. From
   there it can reach everything else on the home network too, and this computer, with Docker
-  Desktop even programs that listen only on the computer's own loopback address. The
-  uploader and its proxy are kept from that; the viewer is not.
+  Desktop even programs that listen only on the computer's own loopback address.
+- The proxy's container is on an ordinary network as well, for that is its way to Proton. Only
+  its program, which connects to nothing but Proton's public addresses, keeps it from the home
+  network and this computer. Someone who took over that program would reach both.
+- Only the uploader has no way there at all: its two networks lead nowhere, and this computer
+  has no address on them. That takes Docker 28. The uploader checks it when it starts, and
+  otherwise says so in its log and does nothing.
 - When a program in a container crashes, WSL can write a copy of its memory to the Windows disk
   (`%LOCALAPPDATA%\Temp\wsl-crashes`), with the video and secrets in it. `compose.yaml` stops
   that with a core limit of 1; 0 was tried and does not. No setting on the computer is needed.
@@ -65,9 +70,7 @@ not only the folder for recordings. Proton offers no narrower one.
   network can reach, does not, and can only ask the uploader to save a video. The uploader
   gets neither the DVR's password nor the web password.
 - The uploader publishes no port and accepts nothing without the shared token. The
-  connection between the two is plain HTTP, on a Docker network that only they are on. On a
-  Linux host, programs on the host itself can reach container addresses, so there the token
-  is what stops them.
+  connection between the two is plain HTTP, on a Docker network that only they are on.
 - The session is encrypted with a GPG key that has no passphrase, since nobody is there to
   type one, and that is kept in the same volume. So **anyone who controls this machine, can
   run Docker commands on it, or gets a copy of the volume can use the session.** Do not back
@@ -85,6 +88,11 @@ not only the folder for recordings. Proton offers no narrower one.
   uploader gets finished files and does not look into them. A DVR that could take over ffmpeg
   would get what the viewer has, the DVR's and the web password and the uploader's token, but not
   the Proton session.
+- The uploader can connect to the viewer's page like anyone on your tailnet. So if it were taken
+  over, it could keep new devices from signing in by posting wrong passwords, but could not
+  sign in itself.
+- Strangers cannot use up the viewer's connections either: theirs are closed after each answer,
+  and when all 256 are taken, a new one replaces the oldest of theirs.
 - Besides the session, the tool keeps a cache and a log in the same volume: encrypted entries
   and Proton's own numbers for files and folders, times and rough sizes. In a real upload,
   no video, file name, e-mail address, sign-in link or readable session was found there.
