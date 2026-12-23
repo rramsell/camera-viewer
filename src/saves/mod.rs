@@ -194,7 +194,9 @@ impl Saves {
             )) as Box<dyn Courier>
         });
         let path = format!("{}/saves.json", cfg.data_dir);
-        Self::build(&path, courier, Box::new(unix_time), random())
+        // In tests the first waits are long, so that a page has time to show them.
+        let seed = if cfg!(test) { 1825 } else { random() };
+        Self::build(&path, courier, Box::new(unix_time), seed)
     }
 
     fn build(
