@@ -42,6 +42,9 @@ const LATE_START: time::Duration = time::Duration::seconds(2);
 const EARLY_END: time::Duration = time::Duration::seconds(1);
 /// Frames are at most 100 ms apart. A longer time than this means some are missing.
 const BREAK: u64 = 2_000_000;
+/// So does this, but a few of them are only a stutter. Together they count from `STUTTER`.
+const SPARSE: u64 = 250_000;
+const STUTTER: u64 = 1_000_000;
 /// A file is handed over in pieces of this size.
 const PIECE: usize = 64 << 10;
 const CONNECT: Duration = Duration::from_secs(5);
@@ -58,6 +61,42 @@ pub struct Fetcher {
     pub split_at: usize,
     /// A folder in memory for the file being made.
     spool: PathBuf,
+}
+
+/// Adds up the time without video, from the times of the frames alone: a rate measured
+/// at the start would be wrong if frames are missing there too.
+#[derive(Default)]
+pub struct Gaps {
+    /// The time of the last frame.
+    pub reached: Option<u64>,
+    long: u64,
+    short: u64,
+}
+
+impl Gaps {
+    /// Takes the time of the next frame. Fails if there is a gap before it that counts and
+    /// is not one of the `known` ones.
+    pub fn next(&mut self, time: u64, known: &[u64]) -> Result<(), u64> {
+        let gap = self.reached.map_or(0, |last| time.saturating_sub(last));
+        self.reached = Some(time);
+        let counted = self.short > STUTTER;
+        if gap > BREAK {
+            self.long += gap;
+        } else if gap > SPARSE {
+            self.short += gap;
+        }
+        let new = gap > BREAK || (!counted && self.short > STUTTER);
+        if new && !known.contains(&time) {
+            return Err(time);
+        }
+        Ok(())
+    }
+
+    /// In milliseconds.
+    pub fn missing(&self) -> u64 {
+        let short = if self.short > STUTTER { self.short } else { 0 };
+        (self.long + short) / 1000
+    }
 }
 
 /// What one part turned out to be.
@@ -212,7 +251,11 @@ impl Fetcher {
         report: Reporter<'_>,
     ) -> Result<(Part, PathBuf), Problem> {
         let mut opening = opening.into_iter();
-        let (mut bytes, mut missing, mut reached) = (0, 0, job.reached);
+        let mut bytes = 0;
+        let mut gaps = Gaps {
+            reached: job.reached,
+            ..Gaps::default()
+        };
         let more = loop {
             let frame = match opening.next() {
                 Some(frame) => frame,
@@ -224,20 +267,16 @@ impl Fetcher {
             if frame.key && bytes >= self.split_at {
                 break true;
             }
-            let gap = reached.map_or(0, |last| frame.time.saturating_sub(last));
-            if gap > BREAK {
-                if !job.breaks.contains(&frame.time) {
-                    // If it is there again next time, that is how the recording is.
-                    report(Report::Break(frame.time));
-                    return Err(Problem::Short);
-                }
-                missing += gap / 1000;
+            if let Err(at) = gaps.next(frame.time, &job.breaks) {
+                // If it is there again next time, that is how the recording is.
+                report(Report::Break(at));
+                return Err(Problem::Short);
             }
-            reached = Some(frame.time);
             bytes += frame.data.len();
             film.add(&frame.data).await?;
         };
-        let reached = reached.ok_or(Problem::Short)?;
+        let missing = gaps.missing();
+        let reached = gaps.reached.ok_or(Problem::Short)?;
         let ends = from_micros(reached).ok_or(Problem::DvrFailed)?;
         if !more && ends < job.end - EARLY_END {
             return Err(Problem::Short);
@@ -311,6 +350,33 @@ impl Courier for Fetcher {
 mod tests {
     use super::*;
     use crate::dvr::fake::at;
+
+    #[test]
+    fn many_short_gaps_add_up_and_normal_frames_never_do() {
+        // Milliseconds between the frames of a part, over and over, for a minute.
+        let count = |gaps: &[u64]| {
+            let (mut sum, mut time) = (Gaps::default(), 1_800_000_000_000_000);
+            for gap in gaps.iter().cycle() {
+                if time >= 1_800_000_060_000_000 {
+                    break;
+                }
+                let _ = sum.next(time, &[]);
+                time += gap * 1000;
+            }
+            sum.missing()
+        };
+        for normal in [&[33][..], &[33, 66, 100, 66], &[100], &[66, 67]] {
+            assert_eq!(count(normal), 0, "{normal:?}");
+        }
+        assert_eq!(count(&[2000]), 58_000);
+        assert_eq!(count(&[500]), 59_500);
+        // Half a second lost in every one, however dense the rest is.
+        let half: Vec<u64> = [vec![500], vec![50; 10]].concat();
+        assert!((29_000..=30_000).contains(&count(&half)));
+        // Three stutters in a minute are not worth a word.
+        let stutter: Vec<u64> = [vec![300], vec![66; 300]].concat();
+        assert_eq!(count(&stutter), 0);
+    }
 
     #[test]
     fn only_recordings_that_may_be_from_now_are_waited_for() {

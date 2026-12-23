@@ -62,6 +62,8 @@ pub enum Video {
     Slow(Duration),
     /// Leaves out these many seconds after the first two, every time.
     Gap(u64),
+    /// From one second to another, sends only one frame every two seconds.
+    Sparse(u64, u64),
     /// Many fragments of frames that are never whole, and then the end.
     Crumbs,
 }
@@ -373,6 +375,7 @@ impl Fake {
                     self.send_video(&mut stream, &packets(&frame)).await?;
                 }
                 Video::Gap(long) if (2 * FPS..(2 + long) * FPS).contains(&n) => {}
+                Video::Sparse(a, b) if (a * FPS..b * FPS).contains(&n) && n % (2 * FPS) != 0 => {}
                 _ => self.send_video(&mut stream, &packets(&frame)).await?,
             }
         }

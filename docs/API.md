@@ -121,6 +121,7 @@ that can fail with `busy`. A page that takes no data for 10 s although it has cr
   means that it has not worked for a day.
 - `files` are the names of the parts that Proton lists so far.
 - `missing` is how many seconds of video the DVR does not have, and so neither do the files.
+  It adds up gaps of over 2 s, and of over 0.25 s if those come to more than a second.
   Above 0, a `saved` job is to be shown as saved with gaps. If more than half is missing,
   it is not saved but retried, as `short`.
 - `error`: `login_refused`, `dvr_unreachable`, `dvr_lost`, `dvr_failed`, `dvr_busy`,

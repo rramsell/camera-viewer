@@ -238,6 +238,31 @@ async fn gaps_in_a_recording_are_not_hidden() {
 }
 
 #[tokio::test]
+async fn many_short_gaps_are_not_hidden_either() {
+    let t = Setup::new("sparse").await;
+    t.site.fake.set(|s| s.video = Video::Sparse(4, 12));
+    let id = t.save(1, START, END).await;
+    assert_eq!(t.wait(&id, "retrying").await["error"], "short");
+    t.now(&id, "retry").await;
+    let missing = t.wait(&id, "saved").await["missing"].as_u64().unwrap();
+    assert!((7..=8).contains(&missing), "{missing} s");
+
+    // One picture every two seconds, from the very start.
+    t.site.fake.set(|s| s.video = Video::Sparse(0, 60));
+    let id = t
+        .save(1, "2026-12-10T09:30:00", "2026-12-10T09:30:30")
+        .await;
+    for _ in 0..3 {
+        assert_eq!(t.wait(&id, "retrying").await["error"], "short");
+        t.now(&id, "retry").await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    t.wait(&id, "retrying").await;
+    assert_eq!(t.proton.files().len(), 1);
+    t.assert_clean().await;
+}
+
+#[tokio::test]
 async fn a_finished_save_can_be_sent_again_under_the_same_name() {
     let t = Setup::new("again").await;
     let id = t.save(1, START, END).await;

@@ -37,6 +37,8 @@ use crate::problem::{Problem, Proton, Response as Policy};
 use crate::uploader::MIN_TOKEN;
 use crate::AppState;
 use fetch::Fetcher;
+#[cfg(test)]
+pub use fetch::Gaps;
 use job::{label, Jitter, Job, State};
 
 /// The longest that can be saved at once.

@@ -884,6 +884,46 @@ async fn live_start_times() {
     }
 }
 
+/// Whether saving would call real recordings incomplete. Reads the longest, the shortest
+/// and a middling one of each camera in the last week to the end, as a save does, and keeps
+/// nothing.
+#[tokio::test]
+#[ignore = "needs the real DVR"]
+async fn live_gaps() {
+    use crate::saves::Gaps;
+    use crate::source::{Place, Source};
+    let (dvr, cameras) = crate::dvr::live::real();
+    let today = time::OffsetDateTime::now_utc().date();
+    for (n, cam) in cameras.into_iter().enumerate() {
+        let channel = crate::dvr::Channel::of_camera(cam).unwrap();
+        let mut found = Vec::new();
+        for back in 1..8 {
+            let day = today - time::Duration::days(back);
+            found.extend(dvr.search(channel, day).await.expect("a search"));
+        }
+        found.sort_by_key(|r| r.end - r.start);
+        found.retain(|r| r.end - r.start >= time::Duration::seconds(3));
+        let picks = [0, found.len() / 2, found.len().saturating_sub(1)];
+        for r in picks.iter().filter_map(|&n| found.get(n)) {
+            let mut source = Source::new(dvr.clone(), Place::Save, channel, r.start, r.end);
+            let (mut gaps, mut frames, mut counted, mut widest) = (Gaps::default(), 0, 0, 0);
+            while let Some(frame) = source.frame().await.expect("video") {
+                let last = gaps.reached.unwrap_or(frame.time);
+                widest = widest.max(frame.time.saturating_sub(last) / 1000);
+                counted += u32::from(gaps.next(frame.time, &[]).is_err());
+                frames += 1;
+            }
+            println!(
+                "RESULT camera number {n}, {} s: {frames} frames, widest gap {widest} ms, {} ms missing, {counted} breaks",
+                (r.end - r.start).whole_seconds(),
+                gaps.missing()
+            );
+            drop(source);
+            site_settles().await;
+        }
+    }
+}
+
 /// The DVR is given a moment between playbacks.
 async fn site_settles() {
     tokio::time::sleep(Duration::from_millis(300)).await;
