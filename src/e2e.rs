@@ -196,6 +196,14 @@ async fn e2e_server() {
 #[tokio::test]
 #[ignore = "started by the test of the containers"]
 async fn fake_dvr() {
-    let _fake = Fake::start_on("0.0.0.0:9000").await;
+    let fake = Fake::start_on("0.0.0.0:9000").await;
+    // A long recording at the real DVR's rate, just under the largest part of a save.
+    if std::env::var_os("FAKE_LONG").is_some() {
+        fake.set(|s| {
+            let (start, end) = (at("2026-12-10T11:00:00"), at("2026-12-10T11:08:20"));
+            s.recordings.push((2, start, end));
+            s.padding = 30_250;
+        });
+    }
     std::future::pending::<()>().await;
 }

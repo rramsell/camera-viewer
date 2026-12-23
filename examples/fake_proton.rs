@@ -157,7 +157,7 @@ fn main() {
             size.map(|s| json!({"state": "active", "storageSize": s + 99, "claimedSize": s}));
         println!(
             "{}",
-            json!({"uid": "v~n", "name": name, "type": kind, "activeRevision": revision})
+            json!({"uid": "v~n", "name": {"ok": true, "value": name}, "type": kind, "activeRevision": revision})
         );
     };
     const FOLDER: &str = "security_camera_footage";

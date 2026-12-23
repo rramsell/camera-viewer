@@ -45,9 +45,10 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: 1g
+    # The largest part took 785 MB, of which 235 MB is the video itself.
+    mem_limit: 1536m
     # The same as mem_limit, so that no video is ever swapped to disk.
-    memswap_limit: 1g
+    memswap_limit: 1536m
     pids_limit: 200
 
   setup:
