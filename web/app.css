@@ -236,11 +236,11 @@ small { display: block; font-size: var(--small); font-weight: 500; color: var(--
 .device > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 #devices > .skeleton { height: 64px; margin: 16px 0 0; }
 #devices > .problem { margin: 16px 0; }
-.proton, .job { display: flex; align-items: center; gap: 4px 14px; padding: 14px; }
-.proton { margin-top: 16px; background: var(--surface); border-radius: var(--radius); align-items: flex-start; }
-.proton > svg { color: var(--accent); }
-.proton:not([data-state=connected], [data-state=checking]) > svg { color: var(--bad); }
-.proton p { color: var(--quiet); font-size: var(--small); }
+.proton, .overall, .job { display: flex; align-items: center; gap: 4px 14px; padding: 14px; }
+.proton, .overall { margin-top: 16px; background: var(--surface); border-radius: var(--radius); align-items: flex-start; }
+.proton > svg, .overall > svg { color: var(--accent); }
+.proton:not([data-state=connected], [data-state=checking]) > svg, .overall[data-look=bad] > svg { color: var(--bad); }
+.proton p, .overall p { color: var(--quiet); font-size: var(--small); }
 .proton code { display: block; width: fit-content; margin-top: 8px; padding: 6px 12px; border-radius: 8px; background: var(--raised); font: 500 var(--small)/1.5 ui-monospace, Consolas, monospace; user-select: all; }
 .job { flex-wrap: wrap; }
 .job + .job { border-top: 1px solid var(--line); }
@@ -248,6 +248,31 @@ small { display: block; font-size: var(--small); font-weight: 500; color: var(--
 .job > div:not(.jobactions) { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
 .job .state { font-size: var(--small); color: var(--quiet); }
 .job .state span { color: var(--look, var(--quiet)); font-weight: 600; }
+.part { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 14px; }
+.part + .part { border-top: 1px solid var(--line); }
+.part > svg { color: var(--quiet); align-self: flex-start; }
+.part[data-look=bad] { --look: var(--bad); }
+.part[data-look=good] { --look: var(--accent); }
+.part[data-look=bad] > svg { color: var(--bad); }
+.part > div:not(.jobactions) { flex: 1 1 130px; min-width: 0; overflow-wrap: anywhere; }
+.part .state { font-size: var(--small); color: var(--quiet); }
+.part .state span { color: var(--look, var(--quiet)); font-weight: 600; }
+.details { flex: 1 0 100%; padding-left: 38px; font-size: var(--small); color: var(--quiet); }
+.details summary { width: fit-content; min-height: 44px; display: flex; align-items: center; gap: 6px; padding: 0 12px 0 0; border-radius: 8px; font-weight: 600; cursor: pointer; list-style: none; }
+.details summary::-webkit-details-marker { display: none; }
+.details summary::after { content: ""; width: 7px; height: 7px; border: solid currentColor; border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); }
+.details[open] summary::after { transform: translateY(2px) rotate(-135deg); }
+.details dl { display: grid; grid-template-columns: minmax(110px, max-content) minmax(0, 1fr); gap: 6px 16px; padding: 2px 0 8px; }
+.details dd { margin: 0; color: var(--text); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+#health > .skeleton { height: 72px; margin: 16px 0 0; }
+#health > .problem { margin-top: 16px; }
+.ask { margin: auto; width: min(100vw - 32px, 400px); padding: 20px; border: 0; border-radius: 20px; background: var(--surface); color: var(--text); }
+.ask::backdrop { background: rgb(0 0 0 / .6); }
+.ask form { display: grid; gap: 8px; }
+.ask label { font-weight: 600; margin-top: 8px; }
+.ask input { width: 100%; height: 52px; padding: 0 16px; border-radius: var(--radius); border: 1px solid var(--faint); background: var(--bg); color: var(--text); font: inherit; font-size: var(--large); }
+.ask .err { min-height: 21px; }
+.ask .trimactions { padding: 0; }
 .jobactions { display: flex; gap: 8px; margin-left: auto; }
 #saves .rows { margin-bottom: 12px; }
 .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 20px; }

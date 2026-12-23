@@ -58,6 +58,18 @@ export async function getJson(path, signal) {
   return reply.json();
 }
 
+/** POSTs JSON to this site. Fails with the code in the answer. */
+export async function postJson(path, body = {}) {
+  let reply;
+  try {
+    reply = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  } catch { throw new Failure(navigator.onLine ? 'connection' : 'offline'); }
+  if (reply.status === 401) { signedOut(); return new Promise(() => {}); }
+  const answer = await reply.json().catch(() => ({}));
+  if (!reply.ok) throw new Failure(answer.error ?? 'failed');
+  return answer;
+}
+
 /** Lets the server's log show what went wrong in the page. */
 export function report(message) {
   try { navigator.sendBeacon('/log', message); } catch { /* only a log line */ }

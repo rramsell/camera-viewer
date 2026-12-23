@@ -222,7 +222,12 @@ export function createLive({ cameras, codec: serverCodec }) {
 
   showQuality();
   return {
-    enter() { active = true; if (!document.hidden) wake(); },
+    enter() {
+      active = true;
+      // Admin can change them.
+      for (const c of cameras) setText(cards.get(c.id).querySelector('.name'), c.name);
+      if (!document.hidden) wake();
+    },
     leave() { active = false; sleep(); },
     wake,
     sleep,

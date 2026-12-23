@@ -7,6 +7,8 @@ use time::Date;
 use tokio::sync::{mpsc, oneshot, Mutex, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{interval_at, sleep_until, Instant, MissedTickBehavior};
 
+use crate::health::Part;
+
 use super::link::Link;
 use super::wire::{self, Channel, Login, MessageDecoder, Recording, Request, SessionId};
 use super::{DvrError, Timing};
@@ -27,6 +29,25 @@ pub struct Dvr {
     state: Mutex<State>,
     viewers: Arc<Semaphore>,
     saves: Arc<Semaphore>,
+    contact: Arc<std::sync::Mutex<Contact>>,
+}
+
+/// How the DVR last answered, for the Admin view.
+#[derive(Clone, Copy, Default)]
+struct Contact {
+    ok: Option<Instant>,
+    /// The last failure, unless something has worked since.
+    error: Option<DvrError>,
+}
+
+impl Contact {
+    fn note(contact: &std::sync::Mutex<Self>, result: Result<(), DvrError>) {
+        let mut contact = contact.lock().unwrap();
+        contact.error = result.err();
+        if result.is_ok() {
+            contact.ok = Some(Instant::now());
+        }
+    }
 }
 
 struct State {
@@ -74,6 +95,7 @@ impl Dvr {
             }),
             viewers: Arc::new(Semaphore::new(MAX_PLAYBACKS - KEPT_FOR_SAVES)),
             saves: Arc::new(Semaphore::new(KEPT_FOR_SAVES)),
+            contact: Arc::default(),
         })
     }
 
@@ -86,6 +108,44 @@ impl Dvr {
     /// The place kept for saving, which viewers can never take.
     pub async fn save_slot(&self) -> Result<Slot, DvrError> {
         self.slot(&self.saves).await
+    }
+
+    /// Playbacks under way, and how many there may be.
+    pub fn playing(&self) -> (usize, usize) {
+        let free = self.viewers.available_permits() + self.saves.available_permits();
+        (MAX_PLAYBACKS - free, MAX_PLAYBACKS)
+    }
+
+    /// How things stand, without asking the DVR for anything.
+    pub fn health(&self) -> Part {
+        let contact = *self.contact.lock().unwrap();
+        let ago = |t: Instant| t.elapsed().as_secs();
+        let mut part = Part {
+            state: match contact {
+                Contact { error: Some(_), .. } => "trouble",
+                Contact { ok: Some(_), .. } => "ok",
+                _ => "unknown",
+            },
+            ok_ago: contact.ok.map(ago),
+            error: contact.error.map(DvrError::code),
+            detail: contact.error.map(|e| e.to_string()),
+            retry_in: None,
+        };
+        // It is held for as long as a login takes, which this must not wait for.
+        let Ok(state) = self.state.try_lock() else {
+            part.state = "connecting";
+            return part;
+        };
+        let open = |s: &Session| !s.searches.is_closed();
+        if state.session.as_ref().is_some_and(open) {
+            if contact.error.is_none() {
+                part.state = "connected";
+            }
+        } else if state.failure.is_some() {
+            let left = state.next_login.checked_duration_since(Instant::now());
+            part.retry_in = left.map(|d| d.as_secs());
+        }
+        part
     }
 
     async fn slot(&self, places: &Arc<Semaphore>) -> Result<Slot, DvrError> {
@@ -157,6 +217,7 @@ impl Dvr {
 
         let result = self.attempt(login, &mut state.unanswered).await;
         state.failure = result.as_ref().err().copied();
+        Contact::note(&self.contact, result.as_ref().map(drop).map_err(|e| *e));
         match &result {
             Ok(session) => state.session = Some(session.clone()),
             Err(e) => {
@@ -196,6 +257,7 @@ impl Dvr {
             timing: self.timing,
             in_use: in_use.clone(),
             waiting: None,
+            contact: self.contact.clone(),
         };
         tokio::spawn(connection.run(queue));
         Ok(Session {
@@ -214,6 +276,7 @@ struct Main {
     in_use: Arc<()>,
     /// The search that has been sent, with its sequence and deadline.
     waiting: Option<(u32, Instant, Search)>,
+    contact: Arc<std::sync::Mutex<Contact>>,
 }
 
 impl Main {
@@ -227,6 +290,7 @@ impl Main {
         // Dropping the searches still queued makes `Dvr::search` try them again.
         if let Some(e) = error {
             eprintln!("recordings: main connection closed: {e}");
+            Contact::note(&self.contact, Err(e));
         }
     }
 
@@ -258,6 +322,7 @@ impl Main {
                 () = sleep_until(heard + silence) => Err(DvrError::Lost),
                 () = sleep_until(deadline.unwrap_or(heard + silence)), if deadline.is_some() => {
                     if let Some((_, _, search)) = self.waiting.take() {
+                        Contact::note(&self.contact, Err(DvrError::Lost));
                         let _ = search.reply.send(Err(DvrError::Lost));
                     }
                     Ok(())
@@ -297,7 +362,9 @@ impl Main {
             let Some((_, _, search)) = self.waiting.take_if(ours) else {
                 continue;
             };
-            let _ = search.reply.send(wire::search_result(&m));
+            let result = wire::search_result(&m);
+            Contact::note(&self.contact, result.as_ref().map(drop).map_err(|e| *e));
+            let _ = search.reply.send(result);
         }
         Ok(())
     }

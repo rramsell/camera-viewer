@@ -1,6 +1,6 @@
 // The list of saves, kept up to date while a view that shows it is open.
 
-import { Failure, getJson, signedOut, toast } from './dom.js';
+import { getJson, postJson, toast } from './dom.js';
 import { isMoving, refusal } from './saving.js';
 import { format, parse } from './time.js';
 
@@ -34,13 +34,7 @@ export function createSaves() {
   }
 
   async function post(path, body) {
-    let reply;
-    try {
-      reply = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) });
-    } catch { throw new Failure(navigator.onLine ? 'connection' : 'offline'); }
-    if (reply.status === 401) { signedOut(); return new Promise(() => {}); }
-    const answer = await reply.json().catch(() => ({}));
-    if (!reply.ok) throw new Failure(answer.error ?? 'failed');
+    const answer = await postJson(path, body);
     const job = read(answer), at = jobs.findIndex(j => j.id === job.id);
     if (at < 0) jobs.push(job); else jobs[at] = job;
     tell();

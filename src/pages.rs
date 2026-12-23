@@ -7,15 +7,13 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 
+use crate::cameras::Names;
 use crate::config::Config;
 use crate::devices::hex;
 use crate::{auth, AppState};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const INDEX_HTML: &str = include_str!("../web/index.html");
-/// The one page behind every view, with the camera list filled in. The configuration
-/// never changes while running, so this is built once.
-static INDEX_PAGE: OnceLock<String> = OnceLock::new();
 
 /// Embeds the page's scripts and styles.
 macro_rules! statics {
@@ -27,8 +25,10 @@ statics!(
     "admin.js",
     "app.css",
     "app.js",
+    "ask.js",
     "calendar.js",
     "dom.js",
+    "health.js",
     "live.js",
     "login.js",
     "playback.js",
@@ -72,9 +72,7 @@ pub async fn index(State(state): State<AppState>, headers: HeaderMap) -> Respons
     let Some((token, device)) = auth::current_device(&state, &headers) else {
         return Redirect::to("/login").into_response();
     };
-    let body = INDEX_PAGE.get_or_init(|| index_html(&state.cfg));
-
-    let mut resp = page(body);
+    let mut resp = page(&index_html(&state.cfg, &state.names));
     if device.trusted {
         resp.headers_mut()
             .insert(header::SET_COOKIE, auth::session_cookie(&token, true));
@@ -88,11 +86,12 @@ pub fn page(body: &str) -> Response {
     (headers, Html(body.to_string())).into_response()
 }
 
-fn index_html(cfg: &Config) -> String {
+/// The one page behind every view, with the camera list filled in.
+fn index_html(cfg: &Config, names: &Names) -> String {
     let cameras = cfg
         .cameras
         .iter()
-        .map(|&c| format!(r#"{{"id":{c},"name":{}}}"#, json_str(&cfg.camera_name(c))))
+        .map(|&c| format!(r#"{{"id":{c},"name":{}}}"#, json_str(&names.get(c))))
         .collect::<Vec<_>>()
         .join(",");
     let config = format!(
@@ -104,7 +103,7 @@ fn index_html(cfg: &Config) -> String {
 
 /// Changes whenever a script or style does, so browsers can keep them for good and
 /// still never mix two releases.
-fn version() -> &'static str {
+pub fn version() -> &'static str {
     static VERSION: OnceLock<String> = OnceLock::new();
     VERSION.get_or_init(|| {
         let all: String = STATICS.iter().map(|(_, text)| *text).collect();
@@ -170,14 +169,15 @@ pub async fn client_log(
     StatusCode::NO_CONTENT
 }
 
+/// Control characters, the marks that reorder text, and the two that some viewers take
+/// for the end of a line.
+pub fn harmful(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 /// The start of a text from outside, unable to forge or hide lines in the log.
 pub fn one_line(text: &str) -> String {
-    // Besides control characters, the marks that reorder text and the two that some
-    // viewers take for the end of a line.
-    let harmful = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-    };
     let safe = text.chars().map(|c| if harmful(c) { ' ' } else { c });
     safe.take(500).collect()
 }
@@ -266,9 +266,10 @@ mod tests {
     fn camera_names_cannot_end_the_config_block() {
         let cfg = Config::from_lookup(|k| match k {
             "NAMES" => Some("1=</script><script>alert(1)</script>".into()),
+            "DATA_DIR" => std::env::temp_dir().to_str().map(Into::into),
             _ => None,
         });
-        let html = index_html(&cfg);
+        let html = index_html(&cfg, &Names::load(&cfg));
         assert!(!html.contains("alert(1)</script>"));
         assert!(!html.contains("{{"), "everything is filled in");
         let start = html.find(r#"id="config">"#).unwrap() + r#"id="config">"#.len();

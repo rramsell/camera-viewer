@@ -42,6 +42,7 @@
   <symbol id="i-saved" viewBox="0 0 24 24"><path d="M7.4 18.5A4.4 4.4 0 0 1 6.9 9.8a5.6 5.6 0 0 1 10.8 1.1 3.9 3.9 0 0 1-.4 7.6H7.4Z"/><path d="m9.4 13.7 2 2 3.5-3.7"/></symbol>
   <symbol id="i-trim" viewBox="0 0 24 24"><circle cx="6.5" cy="6.8" r="2.6"/><circle cx="6.5" cy="17.2" r="2.6"/><path d="M8.7 8.2 20 16.8M8.7 15.8 20 7.2"/></symbol>
   <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.8v5M12 16h.01"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8L16 9.5"/></symbol>
 </svg>
 
 <nav class="nav" aria-label="Main">
@@ -166,10 +167,14 @@
 
   <section class="view page" id="admin" aria-label="Admin" hidden>
     <h1>Admin</h1>
+    <div id="overall" role="status"></div>
     <h2>Saves</h2>
     <p class="quiet">Until a recording says Saved, the only copy is on the recorder, which deletes its oldest recordings to make room.</p>
     <div id="proton"></div>
     <div id="saves"></div>
+    <h2>Cameras and recorder</h2>
+    <p class="quiet">As they were when last used. Looking here doesn’t start a camera.</p>
+    <div id="health"></div>
     <h2>Signed-in devices</h2>
     <p class="quiet">Trusted devices stay signed in. Remove any that you don’t recognise or no longer use. They will need the password again.</p>
     <div id="devices"></div>
@@ -179,6 +184,19 @@
     </div>
   </section>
 </main>
+<dialog class="ask" id="ask" aria-labelledby="ask-title">
+  <form id="ask-form">
+    <h2 id="ask-title"></h2>
+    <p class="quiet" id="ask-text"></p>
+    <label for="ask-input" id="ask-label"></label>
+    <input id="ask-input" autocapitalize="off" aria-describedby="ask-problem">
+    <p class="err" id="ask-problem" role="alert"></p>
+    <div class="trimactions">
+      <button class="button" type="button" id="ask-cancel">Cancel</button>
+      <button class="button primary" id="ask-done"></button>
+    </div>
+  </form>
+</dialog>
 <div class="toast" id="toast" role="status"></div>
 <noscript><p class="offline">This page needs JavaScript.</p></noscript>
 </body>

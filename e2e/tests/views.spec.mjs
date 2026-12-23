@@ -59,6 +59,12 @@ test('recordings, timeline and player', async ({ page, open }) => {
 test('admin', async ({ page, open }) => {
   await open('/admin', { now: null });
   await expect(page.locator('.device')).toHaveCount(1);
+  await expect(page.locator('.part')).toHaveCount(6);
+  await accessible(page);
+  for (const summary of await page.locator('.details summary').all()) await summary.click();
+  await accessible(page);
+  await page.locator('[data-key=rename-1]').click();
+  await expect(page.locator('#ask')).toBeVisible();
   await accessible(page);
 });
 

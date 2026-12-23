@@ -6,11 +6,13 @@
 //! server does very little work.
 
 mod auth;
+mod cameras;
 mod config;
 mod devices;
 mod dvr;
 mod feed;
 mod files;
+mod health;
 mod limit;
 mod mp4;
 mod pages;
@@ -26,13 +28,15 @@ mod tls;
 mod uploader;
 
 #[cfg(test)]
+mod admin_tests;
+#[cfg(test)]
 mod e2e;
 #[cfg(test)]
 mod tests;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::DefaultBodyLimit;
 use axum::middleware::{from_fn, from_fn_with_state};
@@ -42,6 +46,7 @@ use axum::Router;
 use axum_server::tls_rustls::RustlsAcceptor;
 use hyper_util::rt::TokioTimer;
 
+use cameras::Names;
 use config::Config;
 use devices::Devices;
 use dvr::{Dvr, Timing};
@@ -63,6 +68,8 @@ pub struct AppState {
     pub sign_ins: Arc<Limiter>,
     pub recordings: Arc<Recordings>,
     pub saves: Arc<Saves>,
+    pub names: Arc<Names>,
+    pub started: Instant,
 }
 
 impl AppState {
@@ -78,6 +85,8 @@ impl AppState {
             feeds: Feeds::new(cfg.clone()),
             sign_ins: Arc::new(auth::sign_in_limiter()),
             saves: Saves::new(&cfg, &dvr),
+            names: Arc::new(Names::load(&cfg)),
+            started: Instant::now(),
             recordings: Recordings::new(dvr, &cfg.cameras),
             cfg,
         }
@@ -87,6 +96,10 @@ impl AppState {
 fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/api/devices", get(auth::devices_list))
+        .route("/api/health", get(health::handler))
+        .route("/api/password", post(auth::prove_handler))
+        .route("/api/cameras/{id}/name", post(cameras::rename_handler))
+        .route("/api/cameras/{id}/restart", post(cameras::restart_handler))
         .route("/api/recordings", get(recordings::list_handler))
         .route("/api/recordings/days", get(recordings::days_handler))
         .route(
@@ -161,7 +174,11 @@ async fn main() {
 }
 
 /// Serves the site over TLS until `handle` is told to stop.
-async fn serve(cfg: &Config, app: Router, handle: axum_server::Handle<SocketAddr>) -> Result<(), String> {
+async fn serve(
+    cfg: &Config,
+    app: Router,
+    handle: axum_server::Handle<SocketAddr>,
+) -> Result<(), String> {
     // ring lacks post-quantum key exchange, which isn't needed for a LAN/Tailscale service.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();

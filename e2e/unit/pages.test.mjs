@@ -5,6 +5,7 @@ import * as T from '../../web/time.js';
 import { combine, dayView, latestDay, merge, weeks } from '../../web/calendar.js';
 import { DAY, TARGET, clampScale, fit, labelStep, layout, maxScale, zoomInto } from '../../web/timeline.js';
 import * as S from '../../web/saving.js';
+import * as H from '../../web/health.js';
 import { AHEAD, ERRORS, LatestSeek, Times, credit, explain, isBuffered } from '../../web/playback.js';
 
 test('every day of 40 years counts up by one, with the right weekday', () => {
@@ -237,4 +238,43 @@ test('the part to save keeps within the recording, and from 1 s to 15 min', () =
 test('each state of Proton says what to do about it', () => {
   for (const state of ['signed_out', 'unreachable', 'not_set_up']) assert.ok(S.connection(state).steps.length);
   for (const state of ['connected', 'checking', undefined]) assert.ok(S.connection(state).ok);
+});
+
+const camera = more => ({ id: 1, name: 'Gate', state: 'ok', watching: 0, streams: [], seen_ago: 20, picture_ago: 20, trouble: null, trouble_ago: null, ...more });
+const part = more => ({ state: 'ok', ok_ago: 5, error: null, detail: null, retry_in: null, ...more });
+const health = (more = {}) => ({
+  recorder: { live: part(), recordings: part(), port: 9000, playing: 0, places: 3, ...more.recorder },
+  cameras: more.cameras ?? [camera()],
+  saves: { proton: 'connected', waiting: 0, needs_attention: 0, oldest_ago: null, last_saved_ago: null, ...more.saves },
+});
+
+test('lengths of time in words', () => {
+  assert.deepEqual([0, 59, 60, 89, 90, 600, 3569, 3570, 7200, 86399, 86400, 260000].map(H.roughly),
+    ['less than a minute', 'less than a minute', '1 minute', '1 minute', '2 minutes', '10 minutes', '59 minutes', '1 hour', '2 hours', '24 hours', '1 day', '3 days']);
+  assert.deepEqual([3, 600].map(H.ago), ['just now', '10 minutes ago']);
+});
+
+test('nothing is a problem until something failed', () => {
+  assert.deepEqual(H.problems(health()), []);
+  const unused = part({ state: 'unknown', ok_ago: null });
+  const fresh = health({ recorder: { live: unused, recordings: unused }, cameras: [camera({ state: 'unknown', seen_ago: null })], saves: { proton: 'not_set_up' } });
+  assert.deepEqual(H.problems(fresh), []);
+  assert.equal(H.recorderWords(fresh.recorder).label, 'Not used yet');
+});
+
+test('each problem is named once, in plain words', () => {
+  const bad = camera({ state: 'trouble', name: '<b>x' });
+  assert.deepEqual(H.problems(health({ cameras: [camera(), bad] })), ['<b>x: no picture']);
+  assert.deepEqual(H.problems(health({ recorder: { live: part({ state: 'trouble' }) }, cameras: [bad] })), ['No live video']);
+  const refused = part({ state: 'trouble', error: 'login_refused', retry_in: 50 });
+  assert.equal(H.problems(health({ recorder: { recordings: refused } })).length, 1);
+  assert.match(H.recorderWords(health({ recorder: { recordings: refused } }).recorder).detail, /just setup/);
+  assert.deepEqual(H.problems(health({ saves: { proton: 'signed_out', needs_attention: 1 } })), ['Proton Drive: signed out', '1 save not working for more than a day']);
+  assert.equal(H.problems(health({ saves: { proton: 'unreachable' } })).length, 1);
+});
+
+test('the queue in words', () => {
+  assert.equal(H.savesWords(health().saves), '');
+  assert.equal(H.savesWords({ waiting: 1, oldest_ago: 300, last_saved_ago: 7200 }), '1 save waiting, for 5 minutes. Last saved 2 hours ago.');
+  assert.equal(H.savesWords({ waiting: 3, oldest_ago: 86400, last_saved_ago: null }), '3 saves waiting, the oldest for 1 day.');
 });

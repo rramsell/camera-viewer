@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
@@ -12,6 +12,7 @@ use tokio::process::Command;
 use tokio::sync::watch;
 
 use crate::config::{Config, Quality};
+use crate::health::Running;
 use crate::stream::{redact, rtsp_url, FAST_PROBE, RTSP_INPUT};
 use crate::{auth, AppState};
 
@@ -29,6 +30,8 @@ struct Image {
 struct Slot {
     image: watch::Sender<Option<Image>>,
     refreshing: AtomicBool,
+    /// Why the last attempt failed, unless one has worked since.
+    trouble: Mutex<Option<(Instant, String)>>,
 }
 
 impl Slot {
@@ -36,6 +39,7 @@ impl Slot {
         Slot {
             image: watch::Sender::new(None),
             refreshing: AtomicBool::new(false),
+            trouble: Mutex::new(None),
         }
     }
 
@@ -44,6 +48,7 @@ impl Slot {
     }
 
     fn store(&self, jpeg: Vec<u8>) {
+        *self.trouble.lock().unwrap() = None;
         self.image.send_replace(Some(Image {
             jpeg: Bytes::from(jpeg),
             taken: Instant::now(),
@@ -98,6 +103,15 @@ impl Snapshots {
         self.slots[&cam].store(jpeg);
     }
 
+    /// When a camera's picture was taken, and what went wrong since. Asks the DVR
+    /// for nothing.
+    pub fn health(&self, cam: u32) -> (Option<Instant>, Option<(Instant, String)>) {
+        self.slots.get(&cam).map_or((None, None), |slot| {
+            let taken = slot.current().map(|i| i.taken);
+            (taken, slot.trouble.lock().unwrap().clone())
+        })
+    }
+
     pub fn warm_up(&self, cfg: &Arc<Config>) {
         for (&cam, slot) in &self.slots {
             tokio::spawn(refresh(cfg.clone(), slot.clone(), cam));
@@ -129,6 +143,7 @@ async fn refresh(cfg: Arc<Config>, slot: Arc<Slot>, cam: u32) {
         "mjpeg",
         "pipe:1",
     ]);
+    let counted = Running::new();
     let output = tokio::time::timeout(
         CAPTURE_TIMEOUT,
         Command::new("ffmpeg")
@@ -139,21 +154,23 @@ async fn refresh(cfg: Arc<Config>, slot: Arc<Slot>, cam: u32) {
     )
     .await;
 
+    drop(counted);
     slot.refreshing.store(false, Ordering::Release);
-    match output {
-        Ok(Ok(out)) if out.status.success() && !out.stdout.is_empty() => slot.store(out.stdout),
+    let failed = match output {
+        Ok(Ok(out)) if out.status.success() && !out.stdout.is_empty() => {
+            slot.store(out.stdout);
+            return;
+        }
         Ok(Ok(out)) => {
             let err = String::from_utf8_lossy(&out.stderr);
             let reason = err.lines().last().unwrap_or("no image");
-            eprintln!(
-                "camera {cam}: snapshot failed ({}): {}",
-                out.status,
-                redact(reason, &cfg)
-            );
+            format!("({}): {}", out.status, redact(reason, &cfg))
         }
-        Ok(Err(e)) => eprintln!("camera {cam}: snapshot failed: could not run ffmpeg: {e}"),
-        Err(_) => eprintln!("camera {cam}: snapshot failed: timed out"),
-    }
+        Ok(Err(e)) => format!("could not run ffmpeg: {e}"),
+        Err(_) => "timed out".into(),
+    };
+    eprintln!("camera {cam}: snapshot failed: {failed}");
+    *slot.trouble.lock().unwrap() = Some((Instant::now(), failed));
 }
 
 pub async fn handler(

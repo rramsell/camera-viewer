@@ -41,6 +41,8 @@ struct Command {
     /// How the next uploads go wrong, and whether Proton is signed out.
     uploads: Option<Vec<String>>,
     signed_out: Option<bool>,
+    /// As if ten minutes had passed since the password was entered.
+    forget_password: bool,
     /// Goes away, with every connection.
     stop: bool,
 }
@@ -159,6 +161,9 @@ async fn e2e_server() {
         if let Some(out) = c.signed_out {
             proton.set("signed_out", json!(out));
         }
+        if c.forget_password {
+            state.devices.forget_proofs();
+        }
         if c.sign_out {
             state.devices.remove_others("");
         }
@@ -189,6 +194,7 @@ async fn e2e_server() {
     handle.shutdown();
     state.devices.flush();
     state.saves.flush();
+    state.names.flush();
     let _ = std::fs::remove_dir_all(&dir);
 }
 

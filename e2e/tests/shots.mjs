@@ -87,7 +87,30 @@ test('admin', async ({ page, open, browser, server }, info) => {
   await phone.close();
   await open('/admin', { now: null });
   await expect(page.locator('.device')).toHaveCount(2);
+  await expect(page.locator('.part')).toHaveCount(6);
   await shot(page, info, 'admin');
+  await page.locator('[data-key=recorder-details]').click();
+  await page.locator('[data-key=camera-1-details]').click();
+  await page.screenshot({ path: `screenshots/${info.project.name}/admin-whole.png`, fullPage: true });
+  await page.locator('[data-key=rename-1]').click();
+  await shot(page, info, 'admin-rename');
+  await server.tell({ forget_password: true });
+  await page.click('#ask-done');
+  await expect(page.locator('#ask-title')).toHaveText('Enter the password');
+  await page.fill('#ask-input', 'wrong');
+  await page.click('#ask-done');
+  await expect(page.locator('#ask-problem')).not.toBeEmpty();
+  await shot(page, info, 'admin-password');
+});
+
+test('admin with problems', async ({ page, open, server }, info) => {
+  await server.tell({ login_ack: 12, signed_out: true });
+  await open(`/recordings?date=${DAY}`);
+  await expect(page.locator('.problem').first()).toBeVisible();
+  await page.goto(`${server.url}/admin`);
+  await expect(page.locator('.overall[data-look=bad]')).toBeVisible();
+  await page.locator('[data-key=recorder-details]').click();
+  await page.screenshot({ path: `screenshots/${info.project.name}/admin-problems-whole.png`, fullPage: true });
 });
 
 test('saving', async ({ page, open, server }, info) => {

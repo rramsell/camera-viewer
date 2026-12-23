@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Request, State};
 use axum::http::uri::Authority;
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
@@ -8,6 +9,7 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::{Form, Json};
 use ring::hmac;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use crate::devices::{self, Device};
 use crate::limit::Limiter;
@@ -178,6 +180,45 @@ pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Respon
     resp
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Proof {
+    password: String,
+}
+
+/// Takes the web password again, for changes that `recently_proved` guards. Wrong ones
+/// count towards the same limit as those at sign-in.
+pub async fn prove_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<Proof>, JsonRejection>,
+) -> Response {
+    let refuse = |status: StatusCode, error| (status, Json(json!({ "error": error })));
+    let Some((token, Json(proof))) = cookie_token(&headers).zip(body.ok()) else {
+        return refuse(StatusCode::BAD_REQUEST, "bad_request").into_response();
+    };
+    if !state.sign_ins.take() {
+        return refuse(StatusCode::TOO_MANY_REQUESTS, "wait").into_response();
+    }
+    if !same_secret(&proof.password, &state.cfg.ui_password) {
+        eprintln!("password for a change: wrong");
+        return refuse(StatusCode::FORBIDDEN, "wrong_password").into_response();
+    }
+    state.sign_ins.give_back();
+    state.devices.prove(&token);
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// Lets a change go on only if the web password was entered on this device in the last
+/// ten minutes, so that a phone left lying around can't be used for it.
+pub fn recently_proved(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
+    if cookie_token(headers).is_some_and(|token| state.devices.proved(&token)) {
+        return Ok(());
+    }
+    let error = Json(json!({ "error": "password_needed" }));
+    Err((StatusCode::FORBIDDEN, error).into_response())
+}
+
 #[derive(Serialize)]
 struct DeviceReply {
     id: String,
@@ -218,6 +259,9 @@ pub async fn devices_remove(
     let Some((token, _)) = current_device(&state, &headers) else {
         return Redirect::to("/login").into_response();
     };
+    if let Err(refusal) = recently_proved(&state, &headers) {
+        return refusal;
+    }
     if form.others.is_some() {
         state.devices.remove_others(&token);
     } else if let Some(id) = form.id {

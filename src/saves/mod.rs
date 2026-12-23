@@ -30,6 +30,7 @@ use crate::config::Config;
 use crate::dvr::clock::{format_time, parse_time};
 use crate::dvr::Dvr;
 use crate::files::Writer;
+use crate::health;
 use crate::problem::{Problem, Proton, Response as Policy};
 use crate::uploader::MIN_TOKEN;
 use crate::AppState;
@@ -346,6 +347,24 @@ impl Saves {
         }
     }
 
+    /// For the Admin view. Asks nobody.
+    pub fn health(&self) -> health::Saves {
+        let now = (self.clock)();
+        let queue = self.lock();
+        let ago = |t: u64| now.saturating_sub(t);
+        let open = || queue.jobs.iter().filter(|j| !j.state.finished());
+        let saved = queue.jobs.iter().filter(|j| j.state == State::Saved);
+        health::Saves {
+            proton: queue.proton,
+            waiting: open().count(),
+            needs_attention: open()
+                .filter(|j| j.failing_since.is_some_and(|t| ago(t) >= ATTENTION))
+                .count(),
+            oldest_ago: open().map(|j| ago(j.created)).max(),
+            last_saved_ago: saved.map(|j| ago(j.updated)).min(),
+        }
+    }
+
     // ---- The worker
 
     /// Works on the queue for as long as the program runs.
@@ -632,7 +651,7 @@ async fn add(state: &AppState, new: Option<NewSave>) -> Result<Job, Refusal> {
     let mut holding = day.iter().filter(|r| r.start <= start && end <= r.end);
     let recording = holding.next().ok_or(Refusal::NotListed)?;
     let whole = (recording.start, recording.end) == (start, end);
-    let name = state.cfg.camera_name(new.camera);
+    let name = state.names.get(new.camera);
     state.saves.add(new.camera, &name, (start, end), whole)
 }
 

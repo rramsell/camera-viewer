@@ -30,6 +30,7 @@ use tokio::time::{interval, timeout, Instant};
 use crate::config::Config;
 use crate::dvr::clock::{format_time, from_micros, parse_time};
 use crate::dvr::{Channel, DvrError, Frame};
+use crate::health::Running;
 use crate::mp4::{Segment, Splitter};
 use crate::recordings::Starting;
 use crate::source::{frame_rate, read_opening, Place, Source};
@@ -277,6 +278,7 @@ async fn play(
 
     let mut ffmpeg = spawn_ffmpeg(cfg, cam, rate)
         .map_err(|e| Stop::Ffmpeg(format!("failed to start ffmpeg: {e}")))?;
+    let _counted = Running::new();
     let pipes = ffmpeg.stdin.take().zip(ffmpeg.stdout.take());
     let (stdin, stdout) = pipes.ok_or_else(|| Stop::Ffmpeg("ffmpeg has no pipes".into()))?;
     let (notes, notes_in) = mpsc::channel(4);

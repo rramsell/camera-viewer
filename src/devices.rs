@@ -22,6 +22,8 @@ use crate::files::Writer;
 /// Browsers cap cookie lifetimes at 400 days.
 pub const TRUSTED_SECS: u64 = 400 * 24 * 3600;
 const SESSION_SECS: u64 = 12 * 3600;
+/// How long the web password is good for changes that need it.
+const PROVED_SECS: u64 = 600;
 const TOUCH_INTERVAL_SECS: u64 = 600;
 /// How often an open stream checks whether its sign-in has expired.
 const EXPIRY_CHECK: Duration = Duration::from_secs(30);
@@ -35,6 +37,9 @@ pub struct Device {
     pub last_seen: u64,
     pub expires: u64,
     pub trusted: bool,
+    /// When the web password was last entered on it. Forgotten at a restart.
+    #[serde(skip)]
+    proved: Option<u64>,
 }
 
 /// The saved file.
@@ -165,6 +170,7 @@ impl Devices {
             last_seen: t,
             expires: t + if trusted { TRUSTED_SECS } else { SESSION_SECS },
             trusted,
+            proved: Some(t),
         };
         let mut map = self.by_hash.lock().unwrap();
         map.insert(hash(token), device);
@@ -196,6 +202,38 @@ impl Devices {
         let device = device.clone();
         self.save(&map);
         Some(device)
+    }
+
+    /// Notes that the web password was just entered on this device.
+    pub fn prove(&self, token: &str) {
+        self.prove_at(token, now());
+    }
+
+    fn prove_at(&self, token: &str, t: u64) {
+        if let Some(device) = self.by_hash.lock().unwrap().get_mut(&hash(token)) {
+            device.proved = Some(t);
+        }
+    }
+
+    /// Whether the web password was entered on this device a short while ago.
+    pub fn proved(&self, token: &str) -> bool {
+        self.proved_at(token, now())
+    }
+
+    fn proved_at(&self, token: &str, t: u64) -> bool {
+        let map = self.by_hash.lock().unwrap();
+        let at = map.get(&hash(token)).and_then(|d| d.proved);
+        // A clock that was set back counts as a long time.
+        at.and_then(|at| t.checked_sub(at))
+            .is_some_and(|ago| ago < PROVED_SECS)
+    }
+
+    /// As if ten minutes had passed.
+    #[cfg(test)]
+    pub fn forget_proofs(&self) {
+        for device in self.by_hash.lock().unwrap().values_mut() {
+            device.proved = None;
+        }
     }
 
     /// Completes once `token` is signed out or expires. Unlike `check`, this does
@@ -540,5 +578,24 @@ mod tests {
         for (ua, want) in cases {
             assert_eq!(label_from_user_agent(ua), want, "{ua}");
         }
+    }
+
+    #[test]
+    fn the_password_is_good_for_ten_minutes_and_not_across_a_restart() {
+        let store = TempStore::new("proved");
+        let d = store.open(T0);
+        d.add_at("tok", "Phone".into(), true, T0);
+        assert!(d.proved_at("tok", T0) && d.proved_at("tok", T0 + 599));
+        assert!(!d.proved_at("tok", T0 + 600));
+        assert!(!d.proved_at("tok", T0 - 1), "the clock was set back");
+        assert!(!d.proved_at("other", T0));
+        d.prove_at("tok", T0 + 1000);
+        d.prove_at("other", T0 + 1000);
+        assert!(d.proved_at("tok", T0 + 1500) && !d.proved_at("other", T0 + 1000));
+        d.flush();
+        drop(d);
+        let d = store.open(T0 + 1001);
+        assert!(d.check_at("tok", T0 + 1001).is_some());
+        assert!(!d.proved_at("tok", T0 + 1001));
     }
 }

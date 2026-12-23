@@ -13,7 +13,8 @@ import { WEEKDAYS, addMonths, format, hourLabel, length, longDate, monthTitle, p
 const LOOKS = { yes: 'recordings', no: 'no recordings', future: 'not yet', loading: 'still loading', failed: 'couldn’t be loaded' };
 
 export function createRecordings({ cameras }, router, saves) {
-  const names = new Map(cameras.map(c => [c.id, c.name]));
+  // Read each time, since Admin can change them.
+  const names = { get: id => cameras.find(c => c.id === id)?.name, has: id => cameras.some(c => c.id === id) };
   let active = false, date = null, cam = null, playKey = null;
   let month = null, known = {}, pending = true, monthError = null, monthTimer = null, monthLoad = null;
   let day = null, dayLoad = null, dayTimer = null, dayError = null, dayShown = '';
@@ -366,6 +367,8 @@ export function createRecordings({ cameras }, router, saves) {
   return {
     enter(query) {
       active = true;
+      for (const r of day?.list ?? []) r.name = names.get(r.cam);
+      showFilter();
       saves.start();
       dayShown = '';
       date = null;

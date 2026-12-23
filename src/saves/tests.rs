@@ -465,3 +465,45 @@ async fn an_uploader_that_is_missing_or_refuses_is_tried_again() {
         assert_eq!(t.proton.state(), json!({}));
     }
 }
+
+/// A name is part of a file's name only from the moment a save was asked for.
+#[tokio::test]
+async fn renaming_a_camera_changes_no_save_that_exists() {
+    let t = Setup::new("rename").await;
+    let own = format!("https://{}", t.site.host);
+    let rename = async |name: &str| {
+        let body = json!({ "name": name }).to_string();
+        let path = "/api/cameras/1/name";
+        assert_eq!(t.site.post(path, Some(TOKEN), &own, &body).await.0, 200);
+    };
+    let done = t.save(1, START, END).await;
+    t.wait(&done, "saved").await;
+    t.proton.uploads(&["network"]);
+    let waiting = t.save(1, START, "2026-12-10T08:00:05").await;
+    t.wait(&waiting, "retrying").await;
+
+    rename("../../--help <b>").await;
+    assert_eq!(t.save(1, START, END).await, done, "still the same save");
+    t.now(&waiting, "retry").await;
+    t.wait(&waiting, "saved").await;
+    let new = t.save(1, START, "2026-12-10T08:00:06").await;
+    t.wait(&new, "saved").await;
+
+    let mut names: Vec<_> = t.proton.files().into_iter().map(|f| f.0).collect();
+    names.sort();
+    let mut want = vec![
+        format!("2026-12-10_08-00-00_Front-door_{done}.mp4"),
+        format!("2026-12-10_08-00-00_Front-door_{waiting}.mp4"),
+        format!("2026-12-10_08-00-00_help-b_{new}.mp4"),
+    ];
+    want.sort();
+    assert_eq!(names, want);
+    let health = t.site.json("/api/health").await["saves"].clone();
+    assert_eq!(health["proton"], "connected");
+    assert_eq!(
+        (&health["waiting"], &health["oldest_ago"]),
+        (&json!(0), &Value::Null)
+    );
+    assert!(health["last_saved_ago"].as_u64().unwrap() < 10);
+    t.assert_clean().await;
+}

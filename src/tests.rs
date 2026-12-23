@@ -33,6 +33,7 @@ impl Drop for Site {
     fn drop(&mut self) {
         self.state.devices.flush();
         self.state.saves.flush();
+        self.state.names.flush();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -58,6 +59,7 @@ impl Site {
             "DVR_PORT" => Some(port.clone()),
             "DVR_USER" => Some(crate::dvr::fake::USER.into()),
             "DVR_PASS" => Some(crate::dvr::fake::PASSWORD.into()),
+            "UI_PASSWORD" => Some("an-invented-password".into()),
             "CAMERAS" => Some("1,2".into()),
             "DATA_DIR" => dir.to_str().map(Into::into),
             "NAMES" => Some("1=Front door,2=../../--help; rm -rf $HOME".into()),
@@ -90,8 +92,10 @@ impl Site {
             self.host
         );
         stream.write_all(request.as_bytes()).await.unwrap();
-        let mut text = String::new();
-        stream.read_to_string(&mut text).await.unwrap();
+        let mut answer = Vec::new();
+        stream.read_to_end(&mut answer).await.unwrap();
+        // Icons are not text.
+        let text = String::from_utf8_lossy(&answer);
         let (head, body) = text.split_once("\r\n\r\n").unwrap();
         let status = head[9..12].parse().unwrap();
         (status, head.to_lowercase(), body.to_string())
@@ -118,6 +122,20 @@ impl Site {
         let (head, body) = text.split_once("\r\n\r\n").unwrap();
         let body = serde_json::from_str(body).unwrap_or(Value::Null);
         (head[9..12].parse().unwrap(), body)
+    }
+
+    /// Sends a form, as the pages do. Returns the status.
+    pub async fn post_form(&self, path: &str, token: &str, origin: &str, body: &str) -> u16 {
+        let mut stream = TcpStream::connect(&self.host).await.unwrap();
+        let request = format!(
+            "POST {path} HTTP/1.1\r\nHost: {}\r\nCookie: __Host-session={token}\r\nOrigin: {origin}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            self.host,
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut text = String::new();
+        stream.read_to_string(&mut text).await.unwrap();
+        text[9..12].parse().unwrap()
     }
 
     pub async fn json(&self, path: &str) -> Value {

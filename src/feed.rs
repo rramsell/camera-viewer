@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::{broadcast, Notify};
 
 use crate::config::{Config, Quality};
+use crate::health::Running;
 use crate::mp4::{Segment, Splitter};
 use crate::stream::{log_stderr, rtsp_url, FAST_PROBE, RTSP_INPUT};
 
@@ -37,6 +39,9 @@ const READ_TIMEOUT: Duration = Duration::from_secs(20);
 /// Matches the Linux pipe buffer, so one read usually drains it.
 const CHUNK_SIZE: usize = 64 * 1024;
 
+/// The rates shown are averages over this long.
+const RATE_OVER: Duration = Duration::from_secs(10);
+
 type Key = (u32, Quality);
 
 #[derive(Clone)]
@@ -53,11 +58,36 @@ pub struct Feeds {
     cfg: Arc<Config>,
     input: Input,
     live: Mutex<HashMap<Key, Arc<Feed>>>,
+    /// How each camera did last, kept after its feed has stopped.
+    past: Mutex<HashMap<u32, Past>>,
+}
+
+/// What is remembered of a camera's last stream.
+#[derive(Clone, Default)]
+pub struct Past {
+    /// When its last video arrived.
+    pub video: Option<Instant>,
+    /// Why it last stopped by itself, if nothing has worked since.
+    pub trouble: Option<(Instant, String)>,
+}
+
+/// A running stream, for the Admin view.
+pub struct Stream {
+    pub quality: Quality,
+    pub viewers: usize,
+    pub running: Duration,
+    /// Since its last video arrived; `None` before the first.
+    pub quiet: Option<Duration>,
+    /// Pictures and bits a second, over the last few seconds.
+    pub rate: Option<(f64, f64)>,
 }
 
 pub struct Feed {
+    started: Instant,
     state: Mutex<FeedState>,
     stop: Notify,
+    /// Set when a person asked for the stream to be started anew.
+    restart: AtomicBool,
 }
 
 #[derive(Default)]
@@ -75,6 +105,8 @@ struct FeedState {
     /// Changes whenever a viewer joins or the last one leaves, so a pending
     /// linger timeout can tell it is out of date.
     idle_generation: u64,
+    /// Arrival, size and number of pictures of recent fragments.
+    recent: VecDeque<(Instant, usize, u32)>,
 }
 
 /// A viewer's place in a feed. Dropping it leaves the feed.
@@ -106,6 +138,7 @@ impl Feeds {
             cfg,
             input,
             live: Mutex::new(HashMap::new()),
+            past: Mutex::default(),
         })
     }
 
@@ -123,13 +156,7 @@ impl Feeds {
             }
         }
         let (tx, _) = broadcast::channel(CHANNEL_CAPACITY);
-        let feed = Arc::new(Feed {
-            state: Mutex::new(FeedState {
-                tx: Some(tx),
-                ..FeedState::default()
-            }),
-            stop: Notify::new(),
-        });
+        let feed = Arc::new(Feed::new(tx));
         let sub = Feed::subscribe(&feed, false).expect("a new feed is open");
         live.insert(key, feed.clone());
         tokio::spawn(run(self.clone(), key, feed));
@@ -143,6 +170,49 @@ impl Feeds {
         }
     }
 
+    /// Stops a camera's streams, so that those watching connect to new ones. Starts
+    /// nothing by itself. Returns how many there were.
+    pub fn restart(&self, cam: u32) -> usize {
+        let live = self.live.lock().unwrap();
+        let mine = live.iter().filter(|((c, _), _)| *c == cam);
+        mine.map(|(_, feed)| {
+            feed.restart.store(true, Relaxed);
+            feed.stop.notify_one();
+        })
+        .count()
+    }
+
+    /// A camera's running streams, and how it did before them.
+    pub fn health(&self, cam: u32) -> (Vec<Stream>, Past) {
+        let live = self.live.lock().unwrap();
+        let mut past = self.past.lock().unwrap().get(&cam).cloned();
+        let past = past.get_or_insert_default();
+        let mut streams = Vec::new();
+        for (&(_, quality), feed) in live.iter().filter(|((c, _), _)| *c == cam) {
+            let s = feed.state.lock().unwrap();
+            let last = s.recent.back().map(|r| r.0);
+            past.video = past.video.max(last);
+            streams.push(Stream {
+                quality,
+                viewers: s.viewers,
+                running: feed.started.elapsed(),
+                quiet: last.map(|t| t.elapsed()),
+                rate: rate(&s.recent),
+            });
+        }
+        streams.sort_by_key(|s| s.quality.path_index());
+        (streams, past.clone())
+    }
+
+    /// Remembers how a stream ended.
+    fn note(&self, cam: u32, feed: &Feed, trouble: Option<String>) {
+        let video = feed.state.lock().unwrap().recent.back().map(|r| r.0);
+        let mut all = self.past.lock().unwrap();
+        let past = all.entry(cam).or_default();
+        past.video = past.video.max(video);
+        past.trouble = trouble.map(|why| (Instant::now(), why));
+    }
+
     /// Number of ffmpeg processes currently running for viewers.
     #[cfg(test)]
     fn running(&self) -> usize {
@@ -150,7 +220,32 @@ impl Feeds {
     }
 }
 
+/// Pictures and bits a second between the first and last of these fragments.
+fn rate(recent: &VecDeque<(Instant, usize, u32)>) -> Option<(f64, f64)> {
+    let (first, last) = (recent.front()?, recent.back()?);
+    let seconds = last.0.duration_since(first.0).as_secs_f64();
+    if seconds < 1.0 {
+        return None;
+    }
+    // The first one marks the beginning; what it holds arrived before that.
+    let rest = recent.iter().skip(1);
+    let (bytes, pictures) = rest.fold((0, 0), |sum, r| (sum.0 + r.1, sum.1 + r.2));
+    Some((f64::from(pictures) / seconds, bytes as f64 * 8.0 / seconds))
+}
+
 impl Feed {
+    fn new(tx: broadcast::Sender<Chunk>) -> Self {
+        Feed {
+            started: Instant::now(),
+            state: Mutex::new(FeedState {
+                tx: Some(tx),
+                ..FeedState::default()
+            }),
+            stop: Notify::new(),
+            restart: AtomicBool::new(false),
+        }
+    }
+
     fn subscribe(feed: &Arc<Self>, shared: bool) -> Option<Subscription> {
         let mut s = feed.state.lock().unwrap();
         let rx = s.tx.as_ref()?.subscribe();
@@ -198,7 +293,16 @@ impl Feed {
                 s.init = Some(bytes.clone());
                 Chunk { bytes, key: true }
             }
-            Segment::Fragment { bytes, key } => {
+            Segment::Fragment {
+                bytes,
+                key,
+                pictures,
+            } => {
+                let now = Instant::now();
+                s.recent.push_back((now, bytes.len(), pictures));
+                while s.recent.front().is_some_and(|r| now - r.0 > RATE_OVER) {
+                    s.recent.pop_front();
+                }
                 if key {
                     s.gop.clear();
                     s.gop_bytes = 0;
@@ -245,6 +349,7 @@ async fn run(feeds: Arc<Feeds>, key: Key, feed: Arc<Feed>) {
     let started = Instant::now();
     let (reason, status) = match spawn_ffmpeg(&feeds, cam, quality) {
         Ok(mut child) => {
+            let _counted = Running::new();
             let reason = pump(&mut child, &feed).await;
             let _ = child.start_kill();
             let status = child
@@ -253,8 +358,22 @@ async fn run(feeds: Arc<Feeds>, key: Key, feed: Arc<Feed>) {
                 .map_or_else(|_| String::new(), |s| s.to_string());
             (reason, status)
         }
-        Err(e) => (format!("failed to start ffmpeg: {e}"), String::new()),
+        Err(e) => (Some(format!("failed to start ffmpeg: {e}")), String::new()),
     };
+    // Being told to stop is not trouble.
+    let asked = reason.is_none();
+    let reason = reason.unwrap_or_else(|| {
+        if feed.restart.load(Relaxed) {
+            "restarted from Admin".into()
+        } else {
+            format!("no viewers for {} s", LINGER.as_secs())
+        }
+    });
+    feeds.note(
+        cam,
+        &feed,
+        (!asked).then(|| format!("{reason} (ffmpeg {status})")),
+    );
     feeds.remove(key, &feed);
     feed.close();
     eprintln!(
@@ -306,10 +425,11 @@ fn spawn_ffmpeg(feeds: &Feeds, cam: u32, quality: Quality) -> std::io::Result<Ch
     Ok(child)
 }
 
-/// Reads ffmpeg's output into the feed until it stops or nobody is watching.
-async fn pump(child: &mut Child, feed: &Feed) -> String {
+/// Reads ffmpeg's output into the feed. Returns why that failed, or `None` once told to
+/// stop.
+async fn pump(child: &mut Child, feed: &Feed) -> Option<String> {
     let Some(stdout) = child.stdout.as_mut() else {
-        return "ffmpeg has no output".into();
+        return Some("ffmpeg has no output".into());
     };
     let mut splitter = Splitter::default();
     loop {
@@ -317,24 +437,24 @@ async fn pump(child: &mut Child, feed: &Feed) -> String {
         tokio::select! {
             read = tokio::time::timeout(READ_TIMEOUT, stdout.read_buf(splitter.buffer())) => {
                 match read {
-                    Err(_) => return "no video from ffmpeg for 20 s".into(),
-                    Ok(Ok(0)) => return "ffmpeg stopped sending".into(),
-                    Ok(Err(e)) => return format!("error reading ffmpeg output: {e}"),
+                    Err(_) => return Some("no video from ffmpeg for 20 s".into()),
+                    Ok(Ok(0)) => return Some("ffmpeg stopped sending".into()),
+                    Ok(Err(e)) => return Some(format!("error reading ffmpeg output: {e}")),
                     Ok(Ok(_)) => {}
                 }
                 loop {
                     match splitter.next_segment() {
                         Ok(Some(segment)) => {
                             if let Err(e) = feed.publish(segment) {
-                                return e;
+                                return Some(e);
                             }
                         }
                         Ok(None) => break,
-                        Err(e) => return e,
+                        Err(e) => return Some(e),
                     }
                 }
             }
-            () = feed.stop.notified() => return format!("no viewers for {} s", LINGER.as_secs()),
+            () = feed.stop.notified() => return None,
         }
     }
 }
@@ -345,19 +465,14 @@ mod tests {
 
     fn feed() -> Arc<Feed> {
         let (tx, _) = broadcast::channel(CHANNEL_CAPACITY);
-        Arc::new(Feed {
-            state: Mutex::new(FeedState {
-                tx: Some(tx),
-                ..FeedState::default()
-            }),
-            stop: Notify::new(),
-        })
+        Arc::new(Feed::new(tx))
     }
 
     fn frag(byte: u8, key: bool) -> Segment {
         Segment::Fragment {
             bytes: Bytes::from(vec![byte]),
             key,
+            pictures: 1,
         }
     }
 
@@ -395,6 +510,7 @@ mod tests {
         f.publish(Segment::Fragment {
             bytes: Bytes::from(vec![2; MAX_GOP_BYTES]),
             key: false,
+            pictures: 1,
         })
         .unwrap();
         let sub = Feed::subscribe(&f, true).unwrap();
@@ -467,6 +583,7 @@ mod tests {
         let big = || Segment::Fragment {
             bytes: Bytes::from(vec![0; MAX_QUEUED_BYTES / 8]),
             key: true,
+            pictures: 1,
         };
         for _ in 0..8 {
             f.publish(big()).unwrap();
@@ -479,8 +596,52 @@ mod tests {
             f.publish(Segment::Fragment {
                 bytes: Bytes::from(vec![0; MAX_QUEUED_BYTES / CHANNEL_CAPACITY]),
                 key: true,
+                pictures: 1,
             })
             .unwrap();
         }
+    }
+
+    #[test]
+    fn rates_are_of_what_arrived_in_between() {
+        let t = Instant::now();
+        let at = |ms: u64, bytes, pictures| (t + Duration::from_millis(ms), bytes, pictures);
+        let recent = |list: &[(Instant, usize, u32)]| rate(&list.iter().copied().collect());
+        assert_eq!(recent(&[]), None);
+        assert_eq!(
+            recent(&[at(0, 9000, 3), at(200, 9000, 3)]),
+            None,
+            "too short"
+        );
+        let steady: Vec<_> = (0..=10).map(|n| at(n * 200, 5000, 3)).collect();
+        assert_eq!(recent(&steady), Some((15.0, 200_000.0)));
+    }
+
+    #[tokio::test]
+    async fn health_shows_what_runs_and_what_ran() {
+        let cfg = Arc::new(Config::from_lookup(|_| None));
+        let feeds = Feeds::new(cfg);
+        assert!(feeds.health(1).0.is_empty() && feeds.health(1).1.video.is_none());
+        let f = feed();
+        let _viewer = Feed::subscribe(&f, false).unwrap();
+        feeds
+            .live
+            .lock()
+            .unwrap()
+            .insert((1, Quality::Main), f.clone());
+        assert!(feeds.health(1).0[0].quiet.is_none(), "nothing arrived yet");
+        f.publish(frag(1, true)).unwrap();
+        let (streams, past) = feeds.health(1);
+        assert_eq!((streams.len(), streams[0].viewers), (1, 1));
+        assert!(streams[0].quiet.is_some() && past.video.is_some());
+        assert!(feeds.health(2).0.is_empty());
+
+        assert_eq!((feeds.restart(2), feeds.restart(1)), (0, 1));
+        f.stop.notified().await;
+        feeds.note(1, &f, Some("it broke".into()));
+        feeds.remove((1, Quality::Main), &f);
+        let (streams, past) = feeds.health(1);
+        assert!(streams.is_empty() && past.video.is_some());
+        assert_eq!(past.trouble.unwrap().1, "it broke");
     }
 }

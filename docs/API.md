@@ -144,8 +144,61 @@ from Proton Drive.
 
 The signed-in devices, most recently used first. `created` and `last` are seconds since
 1970, and `me` marks the one asking. Remove one with `POST /devices` and `id`, or all the
-others with `others=1`, as a form.
+others with `others=1`, as a form. That needs a recent password: see below.
 
 ```json
 [{ "id": "3f1c", "label": "Chrome on Android", "created": 1781000000, "last": 1781003600, "trusted": true, "me": true }]
 ```
+
+## Changes that need a recent password
+
+Removing a device and renaming a camera are refused with 403 and
+`{"error": "password_needed"}` unless the web password was entered on this device in the
+last 10 minutes. Signing in counts. Signing this device out never needs it.
+
+`POST /api/password` with `{"password": "..."}` answers 204, or 403 `wrong_password`, or 429
+`wait`. It shares its limit with the sign-in page.
+
+## `GET /api/health`
+
+What the server already knows. Asking never starts a stream, a search or a login. Times
+ending in `_ago`, and other lengths, are seconds. `null` means never or not known.
+
+```json
+{
+  "version": "0.2.0", "build": "24578eaaeb46", "uptime": 86400, "ffmpeg": 1,
+  "recorder": {
+    "live": { "state": "ok", "ok_ago": 0, "error": null, "detail": null, "retry_in": null },
+    "recordings": { "state": "trouble", "ok_ago": 900, "error": "lost", "detail": "...", "retry_in": 4 },
+    "port": 9000, "playing": 0, "places": 3
+  },
+  "cameras": [
+    {
+      "id": 1, "name": "Garage", "state": "live", "watching": 1, "seen_ago": 0, "picture_ago": 12,
+      "trouble": null, "trouble_ago": null,
+      "streams": [
+        { "quality": "HD", "viewers": 1, "running": 65, "last_video_ago": 0.1,
+          "pictures_per_second": 15.0, "kilobits_per_second": 2048 }
+      ]
+    }
+  ],
+  "saves": { "proton": "connected", "waiting": 2, "needs_attention": 0, "oldest_ago": 300, "last_saved_ago": 7200 }
+}
+```
+
+- `state` of a part of the recorder: `unknown` (not used since the start), `ok`, `connected`,
+  `connecting` or `trouble`. `error` is one of the codes in the first table.
+- `state` of a camera: `unknown`, `ok` (worked when last used), `starting`, `live` or `trouble`.
+- The rates cover the last 10 s, and are `null` until there is enough to measure.
+
+## `POST /api/cameras/{id}/name`
+
+JSON: `{"name": "Garage"}`, at most 40 characters and without control characters or marks that
+reorder text; 400 `bad_name` otherwise. An empty name goes back to the one in `.env`. Answers
+with `id` and `name`. Saves that exist keep the name that they were asked for under, so no
+file changes its name.
+
+## `POST /api/cameras/{id}/restart`
+
+Stops the camera's running streams, which their viewers then ask for again. Starts nothing if
+none runs. Answers `{"restarted": 1}`.
