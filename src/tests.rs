@@ -182,6 +182,43 @@ impl Page {
 }
 
 #[tokio::test]
+async fn every_answer_has_the_security_headers() {
+    let site = Site::start("headers", Timing::default()).await;
+    let paths = [
+        ("/", Some(TOKEN), 200),
+        ("/recordings", Some(TOKEN), 200),
+        ("/admin", Some(TOKEN), 200),
+        ("/", None, 303),
+        ("/admin", None, 303),
+        ("/login", None, 200),
+        ("/devices", None, 303),
+        ("/api/devices", None, 401),
+        ("/api/devices", Some(TOKEN), 200),
+        ("/static/old/app.js", None, 200),
+        ("/static/old/Cargo.toml", None, 404),
+        ("/static/old/..%2Findex.html", None, 404),
+        ("/nowhere", None, 404),
+        ("/snap/1", None, 401),
+    ];
+    for (path, token, expected) in paths {
+        let (status, head, body) = site.get(path, token).await;
+        assert_eq!(status, expected, "{path}");
+        assert!(head.contains("content-security-policy: default-src 'none'; script-src 'self';"));
+        assert!(head.contains("frame-ancestors 'none'") && !head.contains("unsafe-"));
+        assert!(head.contains("x-content-type-options: nosniff"));
+        assert!(head.contains("referrer-policy: same-origin"));
+        if head.contains("text/html") {
+            assert!(head.contains("cache-control: no-store"), "{path}");
+            assert!(!body.contains("{{") && !body.contains("<style") && !body.contains("style="));
+        }
+    }
+    let list = site.json("/api/devices").await;
+    assert_eq!(list[0]["label"], "test");
+    assert_eq!(list[0]["me"], true);
+    assert!(!list.to_string().contains(TOKEN));
+}
+
+#[tokio::test]
 async fn every_route_needs_a_sign_in() {
     let site = Site::start("auth", quick()).await;
     let origin = format!("https://{}", site.host);
@@ -371,6 +408,48 @@ async fn a_paused_viewer_resumes_without_a_gap() {
     page.credit(1000.0).await;
     assert_eq!(page.finish().await, 1000);
     assert_eq!(page.samples, 20 * 15, "no frame is lost or repeated");
+}
+
+/// A pause that has let go of the DVR also lets go of its place, so others can play.
+/// Resuming needs a place again, and says so if there is none.
+#[tokio::test]
+async fn a_long_pause_gives_its_place_to_others() {
+    let timing = Timing {
+        release: Duration::from_millis(100),
+        ..quick()
+    };
+    let site = Site::start("place", timing).await;
+    let mut paused = [site.play(FIRST).await, site.play(FIRST).await];
+    for page in &mut paused {
+        page.drain().await;
+    }
+    site.all_closed().await;
+
+    // Both places are free, and one of these keeps playing.
+    make_huge(&site);
+    let mut others = [site.play(HUGE).await, site.play(HUGE).await];
+    for page in &mut others {
+        page.credit(1e9).await;
+        page.next(Duration::from_secs(5)).await;
+        assert_eq!(page.notes[0]["type"], "start");
+    }
+    let [mut first, mut second] = paused;
+    first.credit(1000.0).await;
+    let reading = async {
+        for page in &mut others {
+            for _ in 0..20 {
+                page.next(Duration::from_secs(5)).await;
+            }
+        }
+    };
+    let (code, ()) = tokio::join!(first.finish(), reading);
+    assert_eq!(code, 4002);
+    let last = first.notes.last().unwrap();
+    assert_eq!(*last, json!({"type": "error", "code": "busy"}));
+
+    drop(others);
+    second.credit(1000.0).await;
+    assert_eq!(second.finish().await, 1000);
 }
 
 #[tokio::test]
@@ -580,11 +659,8 @@ async fn fake_dvr_server() {
     }
 }
 
-/// The whole path with the real DVR: search, playback, ffmpeg and socket. Reads
-/// only, logs in once, and decodes the video in memory without keeping it.
-#[tokio::test]
-#[ignore = "needs the real DVR"]
-async fn live_playback() {
+/// The real routes in front of the real DVR.
+async fn live_site() -> Site {
     let (dvr, cameras) = crate::dvr::live::real();
     let mut site = Site::start("live", quick()).await;
     let mut cfg = Config::from_lookup(|_| None);
@@ -595,6 +671,67 @@ async fn live_playback() {
     site.host = listener.local_addr().unwrap().to_string();
     let app = router(site.state.clone());
     tokio::spawn(async move { axum::serve(listener, app).await });
+    site
+}
+
+/// Where the time goes before a recording starts. Logs in once, then opens six.
+#[tokio::test]
+#[ignore = "needs the real DVR"]
+async fn live_startup() {
+    let site = live_site().await;
+    let origin = format!("https://{}", site.host);
+    let begun = Instant::now();
+    let mut day = time::OffsetDateTime::now_utc().date();
+    let mut ranges = Vec::new();
+    while ranges.len() < 6 {
+        let date = crate::dvr::clock::format_date(day);
+        let list = site.json(&format!("/api/recordings?date={date}")).await;
+        for camera in list["cameras"].as_array().unwrap() {
+            for r in camera["recordings"].as_array().unwrap().iter().take(2) {
+                let (start, end) = (r["start"].as_str().unwrap(), r["end"].as_str().unwrap());
+                ranges.push(format!("{}?start={start}&end={end}", camera["id"]));
+            }
+        }
+        day = day.previous_day().unwrap();
+    }
+    println!(
+        "logged in and listed after {} ms",
+        begun.elapsed().as_millis()
+    );
+    for busy in [false, true] {
+        let mut all = Vec::new();
+        for (n, range) in ranges[..6].iter().enumerate() {
+            if busy {
+                // As when someone opens the calendar and quickly picks a recording.
+                let month = format!("/api/recordings/days?month=20{}-0{}", 20 + n, n + 1);
+                site.json(&month).await;
+            }
+            let started = Instant::now();
+            let path = format!("/ws/playback/{range}");
+            let mut page = site.connect(&path, TOKEN, &origin).await.unwrap();
+            while page.samples == 0 {
+                page.next(Duration::from_secs(10)).await.expect("video");
+            }
+            all.push(started.elapsed().as_millis());
+            drop(page);
+            site_settles().await;
+        }
+        all.sort_unstable();
+        println!("calendar loading: {busy}; first video, in ms: {all:?}");
+    }
+}
+
+/// The DVR is given a moment between playbacks.
+async fn site_settles() {
+    tokio::time::sleep(Duration::from_millis(300)).await;
+}
+
+/// The whole path with the real DVR: search, playback, ffmpeg and socket. Reads
+/// only, logs in once, and decodes the video in memory without keeping it.
+#[tokio::test]
+#[ignore = "needs the real DVR"]
+async fn live_playback() {
+    let site = live_site().await;
 
     // The previous month is over, so it is loaded completely.
     let started = Instant::now();

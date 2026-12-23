@@ -13,3 +13,9 @@ hosts.txt
 *.bak
 *.orig
 *.log
+
+# Browser tests: packages, synthetic media, results and screenshots
+/e2e/node_modules/
+/e2e/.media/
+/e2e/results/
+/e2e/screenshots/

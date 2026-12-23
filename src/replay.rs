@@ -31,6 +31,7 @@ use crate::config::Config;
 use crate::dvr::clock::{format_time, from_micros, parse_time};
 use crate::dvr::{Channel, Dvr, DvrError, Frame, Playback, Slot, MAX_FRAME};
 use crate::mp4::{Segment, Splitter};
+use crate::recordings::Starting;
 use crate::stream::{log_stderr, CLOSE_SIGNED_OUT, FAST_PROBE, SEND_TIMEOUT};
 use crate::{auth, AppState};
 
@@ -179,6 +180,7 @@ pub async fn ws_handler(
             next: start,
             end,
             last: None,
+            slot: None,
             open: None,
         };
         relay(&state, &token, cam, source, socket).await;
@@ -195,7 +197,7 @@ async fn relay(state: &AppState, token: &str, cam: u32, source: Source, socket: 
     let stop = tokio::select! {
         () = state.devices.signed_out(token) => Stop::SignedOut,
         stop = listen(incoming, grant) => stop,
-        result = play(&state.cfg, cam, source, credit, &mut viewer) => match result {
+        result = play(state, cam, source, credit, &mut viewer) => match result {
             Ok(()) => Stop::Finished,
             Err(stop) => stop,
         },
@@ -272,16 +274,18 @@ struct Source {
     end: PrimitiveDateTime,
     /// The DVR's time of the last frame read, in microseconds.
     last: Option<u64>,
+    /// Held while the DVR is being read, and given back during a long pause.
+    slot: Option<Slot>,
     open: Option<Playback>,
 }
 
 impl Source {
     /// The next frame, or `None` at the end. If the DVR drops the connection, tries
     /// once more from where it was.
-    async fn frame(&mut self, slot: &Slot) -> Result<Option<Frame>, DvrError> {
+    async fn frame(&mut self) -> Result<Option<Frame>, DvrError> {
         let mut retried = false;
         loop {
-            match self.read(slot).await {
+            match self.read().await {
                 Err(DvrError::Lost) if !retried && self.last.is_some() => {
                     retried = true;
                     self.close();
@@ -295,10 +299,14 @@ impl Source {
         }
     }
 
-    async fn read(&mut self, slot: &Slot) -> Result<Option<Frame>, DvrError> {
+    async fn read(&mut self) -> Result<Option<Frame>, DvrError> {
         if let Some(playback) = &mut self.open {
             return playback.next_frame().await;
         }
+        let slot = match &mut self.slot {
+            Some(slot) => slot,
+            none => none.insert(self.dvr.viewer_slot().await?),
+        };
         let playback = self.dvr.play(slot, self.channel, self.next, self.end);
         let playback = self.open.insert(playback.await?);
         // After reopening, the first frames have been seen before. They are the same
@@ -312,7 +320,7 @@ impl Source {
         }
     }
 
-    /// Lets go of the DVR until the next frame is wanted.
+    /// Closes the DVR connection, to be opened again when the next frame is wanted.
     fn close(&mut self) {
         self.open = None;
         let reached = self.last.and_then(from_micros);
@@ -320,17 +328,27 @@ impl Source {
             self.next = (t - REOPEN_BEFORE).clamp(self.next, self.end);
         }
     }
+
+    /// Lets someone else use the DVR until the next frame is wanted.
+    fn release(&mut self) {
+        self.close();
+        self.slot = None;
+    }
 }
 
 async fn play(
-    cfg: &Arc<Config>,
+    state: &AppState,
     cam: u32,
     mut source: Source,
     credit: watch::Receiver<f64>,
     viewer: &mut Viewer,
 ) -> Result<(), Stop> {
-    let slot = source.dvr.viewer_slot().await?;
-    let opening = read_opening(&mut source, &slot).await?;
+    let cfg = &state.cfg;
+    let starting = state.recordings.playback_starting();
+    let started = Instant::now();
+    let opening = read_opening(&mut source).await?;
+    let sampled = started.elapsed();
+    let [session, connect, open] = source.open.as_ref().map(|p| p.took).unwrap_or_default();
     let first = opening.first().ok_or(Stop::Empty)?;
     let origin = first.time;
     let rate = frame_rate(&opening);
@@ -348,9 +366,20 @@ async fn play(
     let (stdin, stdout) = pipes.ok_or_else(|| Stop::Ffmpeg("ffmpeg has no pipes".into()))?;
     let (notes, notes_in) = mpsc::channel(4);
     let fed = AtomicBool::new(false);
+    let started = Started {
+        _starting: starting,
+        at: started,
+        steps: format!(
+            "camera {cam}: session {}, connect {}, open {}, first frames {}, start ffmpeg {}",
+            session.as_millis(),
+            connect.as_millis(),
+            open.as_millis(),
+            sampled.saturating_sub(session + connect + open).as_millis(),
+            started.elapsed().saturating_sub(sampled).as_millis(),
+        ),
+    };
     let feed = Feed {
         source,
-        slot,
         rate: f64::from(rate),
         credit,
         notes,
@@ -362,16 +391,16 @@ async fn play(
             fed.store(true, Relaxed);
             Ok(())
         },
-        send_video(stdout, ffmpeg, notes_in, viewer, &fed),
+        send_video(stdout, ffmpeg, notes_in, viewer, &fed, started),
     )?;
     viewer.send(Note::End.message()).await
 }
 
 /// Reads enough frames to measure the frame rate, starting at a keyframe.
-async fn read_opening(source: &mut Source, slot: &Slot) -> Result<Vec<Frame>, Stop> {
+async fn read_opening(source: &mut Source) -> Result<Vec<Frame>, Stop> {
     let (mut frames, mut bytes) = (Vec::new(), 0);
     while frames.len() < RATE_FRAMES && bytes < MAX_FRAME {
-        let Some(frame) = source.frame(slot).await? else {
+        let Some(frame) = source.frame().await? else {
             break;
         };
         if frame.key || !frames.is_empty() {
@@ -404,7 +433,6 @@ fn frame_rate(frames: &[Frame]) -> u32 {
 /// Moves frames from the DVR into ffmpeg, no faster than the page allows.
 struct Feed {
     source: Source,
-    slot: Slot,
     rate: f64,
     credit: watch::Receiver<f64>,
     notes: mpsc::Sender<Message>,
@@ -422,7 +450,7 @@ impl Feed {
             self.wait_for_credit(media).await?;
             let frame = match opening.next() {
                 Some(frame) => frame,
-                None => match self.source.frame(&self.slot).await? {
+                None => match self.source.frame().await? {
                     Some(frame) => frame,
                     None => return Ok(()),
                 },
@@ -440,8 +468,9 @@ impl Feed {
         if let Ok(granted) = timeout(timing.release, self.credit.wait_for(enough)).await {
             return granted.map(drop).map_err(|_| Stop::Gone("browser closed"));
         }
-        // Reopening is exact and quick, so a long pause need not hold a connection.
-        self.source.close();
+        // Reopening is exact and quick, so a long pause need not keep a place that
+        // someone else could use.
+        self.source.release();
         match timeout(timing.paused, self.credit.wait_for(enough)).await {
             Ok(granted) => granted.map(drop).map_err(|_| Stop::Gone("browser closed")),
             Err(_) => Err(Stop::Paused),
@@ -501,6 +530,13 @@ fn spawn_ffmpeg(cfg: &Arc<Config>, cam: u32, rate: u32) -> std::io::Result<Child
     Ok(child)
 }
 
+/// Dropped at the first video. For the log, says where the time before it went.
+struct Started {
+    _starting: Starting,
+    at: Instant,
+    steps: String,
+}
+
 /// Sends ffmpeg's output to the browser, reading no more until each part is accepted.
 async fn send_video(
     mut stdout: ChildStdout,
@@ -508,6 +544,7 @@ async fn send_video(
     mut notes: mpsc::Receiver<Message>,
     viewer: &mut Viewer,
     fed: &AtomicBool,
+    started: Started,
 ) -> Result<(), Stop> {
     // Moved here so that it is dropped, and so killed, before its output is closed.
     // Otherwise it would log errors about that whenever a viewer leaves.
@@ -515,6 +552,7 @@ async fn send_video(
     let mut splitter = Splitter::default();
     let mut ping = interval(PING);
     let mut heard = Instant::now();
+    let mut started = Some(started);
     loop {
         splitter.buffer().reserve(CHUNK_SIZE);
         tokio::select! {
@@ -536,8 +574,13 @@ async fn send_video(
             }
         }
         while let Some(segment) = splitter.next_segment().map_err(Stop::Ffmpeg)? {
+            let first = matches!(segment, Segment::Fragment { .. });
             let (Segment::Init(bytes) | Segment::Fragment { bytes, .. }) = segment;
             viewer.send(Message::Binary(bytes)).await?;
+            if let Some(s) = started.take_if(|_| first) {
+                let total = s.at.elapsed().as_millis();
+                eprintln!("{}: first video after {total} ms", s.steps);
+            }
         }
     }
 }

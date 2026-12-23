@@ -5,20 +5,19 @@ use axum::http::uri::Authority;
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use axum::Form;
+use axum::{Form, Json};
 use ring::hmac;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::devices::{self, Device};
 use crate::limit::Limiter;
-use crate::pages::json_str;
+use crate::pages;
 use crate::AppState;
 
 /// Browsers accept the `__Host-` prefix only from this exact host over HTTPS, so
 /// another machine in the tailnet cannot plant a cookie with this name.
 const COOKIE: &str = "__Host-session";
 const LOGIN_HTML: &str = include_str!("../web/login.html");
-const DEVICES_HTML: &str = include_str!("../web/devices.html");
 
 fn new_token() -> String {
     let mut bytes = [0u8; 32];
@@ -113,7 +112,7 @@ pub async fn api(State(state): State<AppState>, req: Request, next: Next) -> Res
 }
 
 fn login_html(error: &str) -> String {
-    LOGIN_HTML.replace("{{error}}", error)
+    pages::with_version(LOGIN_HTML).replace("{{error}}", error)
 }
 
 #[derive(Deserialize)]
@@ -126,7 +125,7 @@ pub async fn login_page(State(state): State<AppState>, headers: HeaderMap) -> Re
     if is_authed(&state, &headers) {
         return Redirect::to("/").into_response();
     }
-    Html(login_html("")).into_response()
+    pages::page(&login_html(""))
 }
 
 pub async fn login_submit(
@@ -137,14 +136,14 @@ pub async fn login_submit(
     // Taken before checking, so guesses sent in parallel cannot slip past the limit.
     if !state.sign_ins.take() {
         let body = login_html(
-            "<p class=\"err\">Too many wrong passwords. Wait a minute, then try again.</p>",
+            "<p class=\"err\" role=\"alert\">Too many wrong passwords. Wait a minute, then try again.</p>",
         );
         let retry = [(header::RETRY_AFTER, "60")];
         return (StatusCode::TOO_MANY_REQUESTS, retry, Html(body)).into_response();
     }
     if !password_matches(&form.password, &state.cfg.ui_password) {
         eprintln!("sign-in failed: wrong password");
-        let body = login_html("<p class=\"err\">That password isn’t right.</p>");
+        let body = login_html("<p class=\"err\" role=\"alert\">That password isn’t right.</p>");
         return (StatusCode::UNAUTHORIZED, Html(body)).into_response();
     }
     state.sign_ins.give_back();
@@ -179,32 +178,30 @@ pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Respon
     resp
 }
 
-pub async fn devices_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let Some((token, _)) = current_device(&state, &headers) else {
-        return Redirect::to("/login").into_response();
+#[derive(Serialize)]
+struct DeviceReply {
+    id: String,
+    label: String,
+    /// Seconds since 1970.
+    created: u64,
+    last: u64,
+    trusted: bool,
+    me: bool,
+}
+
+/// The signed-in devices, for the Admin view.
+pub async fn devices_list(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let token = cookie_token(&headers);
+    let list = state.devices.list(token.as_deref()).into_iter();
+    let reply = |(id, d, me): (String, Device, bool)| DeviceReply {
+        id,
+        label: d.label,
+        created: d.created,
+        last: d.last_seen,
+        trusted: d.trusted,
+        me,
     };
-    let list = state
-        .devices
-        .list(Some(&token))
-        .into_iter()
-        .map(|(id, d, this_device)| {
-            format!(
-                r#"{{"id":{},"label":{},"created":{},"last":{},"trusted":{},"me":{}}}"#,
-                json_str(&id),
-                json_str(&d.label),
-                d.created,
-                d.last_seen,
-                d.trusted,
-                this_device
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    (
-        [(header::CACHE_CONTROL, "no-store")],
-        Html(DEVICES_HTML.replace("{{devices}}", &list)),
-    )
-        .into_response()
+    Json(list.map(reply).collect::<Vec<_>>()).into_response()
 }
 
 #[derive(Deserialize)]
@@ -226,7 +223,7 @@ pub async fn devices_remove(
     } else if let Some(id) = form.id {
         state.devices.remove_id(&id);
     }
-    Redirect::to("/devices").into_response()
+    Redirect::to("/admin").into_response()
 }
 
 #[cfg(test)]

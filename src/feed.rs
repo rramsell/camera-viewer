@@ -46,8 +46,12 @@ pub struct Chunk {
     pub key: bool,
 }
 
+/// Where ffmpeg reads a camera from, as its arguments up to and including `-i`.
+type Input = Box<dyn Fn(&Config, u32, Quality) -> Vec<String> + Send + Sync>;
+
 pub struct Feeds {
     cfg: Arc<Config>,
+    input: Input,
     live: Mutex<HashMap<Key, Arc<Feed>>>,
 }
 
@@ -93,8 +97,14 @@ impl Drop for Subscription {
 
 impl Feeds {
     pub fn new(cfg: Arc<Config>) -> Arc<Self> {
+        Self::with_input(cfg, Box::new(rtsp_input))
+    }
+
+    /// Reads cameras from somewhere other than the DVR, for tests.
+    pub fn with_input(cfg: Arc<Config>, input: Input) -> Arc<Self> {
         Arc::new(Feeds {
             cfg,
+            input,
             live: Mutex::new(HashMap::new()),
         })
     }
@@ -233,7 +243,7 @@ async fn run(feeds: Arc<Feeds>, key: Key, feed: Arc<Feed>) {
     let (cam, quality) = key;
     let label = quality.label();
     let started = Instant::now();
-    let (reason, status) = match spawn_ffmpeg(&feeds.cfg, cam, quality) {
+    let (reason, status) = match spawn_ffmpeg(&feeds, cam, quality) {
         Ok(mut child) => {
             let reason = pump(&mut child, &feed).await;
             let _ = child.start_kill();
@@ -253,15 +263,21 @@ async fn run(feeds: Arc<Feeds>, key: Key, feed: Arc<Feed>) {
     );
 }
 
-fn spawn_ffmpeg(cfg: &Arc<Config>, cam: u32, quality: Quality) -> std::io::Result<Child> {
-    let url = rtsp_url(cfg, cam, quality);
-    let mut args = vec!["-hide_banner", "-loglevel", "error"];
-    args.extend(RTSP_INPUT);
+fn rtsp_input(cfg: &Config, cam: u32, quality: Quality) -> Vec<String> {
+    let mut args = RTSP_INPUT.to_vec();
     args.extend(["-fflags", "+genpts+nobuffer", "-flags", "low_delay"]);
     args.extend(FAST_PROBE);
+    let mut args: Vec<String> = args.into_iter().map(Into::into).collect();
+    args.extend(["-i".into(), rtsp_url(cfg, cam, quality)]);
+    args
+}
+
+fn spawn_ffmpeg(feeds: &Feeds, cam: u32, quality: Quality) -> std::io::Result<Child> {
+    let cfg = &feeds.cfg;
+    let input = (feeds.input)(cfg, cam, quality);
+    let mut args = vec!["-hide_banner", "-loglevel", "error"];
+    args.extend(input.iter().map(String::as_str));
     args.extend([
-        "-i",
-        &url,
         "-an",
         "-c:v",
         "copy",

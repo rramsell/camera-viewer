@@ -1,333 +1,160 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8">
+<html lang="en">
+<head>
+<meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#0a0c10">
-<link rel="manifest" href="/manifest.webmanifest">
-<link rel="icon" href="/icon.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#0e0f11" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f5f6f7" media="(prefers-color-scheme: light)">
+<meta name="color-scheme" content="dark light">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Cameras">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/static/{{version}}/app.css">
+<script type="application/json" id="config">{{config}}</script>
+<script type="module" src="/static/{{version}}/app.js"></script>
 <title>Home Cameras</title>
-<style>
-  :root{
-    --bg:#0a0c10; --panel:#12161d; --line:#222a35; --text:#e9edf2; --muted:#8b95a5;
-    --accent:#3b82f6; --live:#ef4444; --ok:#22c55e; --warn:#f59e0b; --radius:18px;
-    color-scheme:dark;
-  }
-  *{box-sizing:border-box}
-  html,body{margin:0;background:var(--bg);color:var(--text);
-    font:15px/1.4 Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-tap-highlight-color:transparent}
-  button{font:inherit;color:inherit}
-  .app{max-width:1200px;margin:0 auto;padding:max(12px,env(safe-area-inset-top)) 16px
-       max(20px,env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:14px;min-height:100vh}
-
-  .top{display:flex;align-items:center;gap:12px}
-  .brand{display:flex;align-items:center;gap:10px;font-weight:650;font-size:17px;letter-spacing:-.01em}
-  .brand i{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;
-           background:linear-gradient(135deg,#3b82f6,#6366f1)}
-  .spacer{flex:1}
-  .clock{color:var(--muted);font-variant-numeric:tabular-nums;font-size:14px}
-  .iconbtn{width:38px;height:38px;border-radius:12px;border:1px solid var(--line);background:var(--panel);
-           display:grid;place-items:center;cursor:pointer;transition:background .15s,border-color .15s}
-  .signout{margin:0}
-  .iconbtn:hover{background:#1a2029;border-color:#2e3846}
-  .seg{display:flex;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:3px}
-  .seg button{border:0;background:transparent;padding:6px 12px;border-radius:9px;cursor:pointer;
-              color:var(--muted);font-size:13px;font-weight:600;transition:background .15s,color .15s}
-  .seg button.on{background:#232c39;color:var(--text)}
-
-  .stage{position:relative;width:100%;aspect-ratio:16/9;border-radius:var(--radius);overflow:hidden;
-         background:#000;border:1px solid var(--line);box-shadow:0 20px 50px rgba(0,0,0,.35);touch-action:pan-y}
-  .stage img.poster,.stage video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
-  .stage img.poster{filter:blur(6px) brightness(.7);transform:scale(1.03);transition:opacity .35s}
-  .stage video{opacity:0;transition:opacity .35s}
-  .stage.playing video{opacity:1}
-  .stage.playing img.poster{opacity:0}
-  .overlay{position:absolute;inset:0;pointer-events:none;
-           background:linear-gradient(to top,rgba(0,0,0,.65),transparent 35%),
-                      linear-gradient(to bottom,rgba(0,0,0,.45),transparent 25%)}
-  .badge{position:absolute;top:14px;left:14px;display:flex;align-items:center;gap:8px;padding:6px 11px;
-         border-radius:999px;background:rgba(0,0,0,.5);backdrop-filter:blur(6px);font-size:12px;font-weight:700;
-         letter-spacing:.06em;text-transform:uppercase}
-  .dot{width:8px;height:8px;border-radius:50%;background:var(--warn)}
-  .stage.playing .dot{background:var(--live);animation:pulse 1.6s infinite}
-  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(239,68,68,.7)}70%{box-shadow:0 0 0 8px rgba(239,68,68,0)}
-                   100%{box-shadow:0 0 0 0 rgba(239,68,68,0)}}
-  .title{position:absolute;left:18px;bottom:16px;right:150px}
-  .title b{display:block;font-size:20px;font-weight:650;letter-spacing:-.01em;text-shadow:0 1px 8px rgba(0,0,0,.5)}
-  .title span{color:#c4cbd6;font-size:13px}
-  .tools{position:absolute;right:12px;bottom:12px;display:flex;gap:8px;pointer-events:auto}
-  .tools .iconbtn{background:rgba(0,0,0,.45);border-color:rgba(255,255,255,.12);backdrop-filter:blur(6px)}
-  .nav{position:absolute;top:50%;transform:translateY(-50%);width:44px;height:44px;border-radius:50%;
-       border:0;background:rgba(0,0,0,.4);display:grid;place-items:center;cursor:pointer;opacity:0;
-       transition:opacity .2s;pointer-events:auto}
-  .stage:hover .nav{opacity:1}
-  .nav.prev{left:12px}.nav.next{right:12px}
-  .spinner{position:absolute;top:50%;left:50%;width:42px;height:42px;margin:-21px 0 0 -21px;border-radius:50%;
-           border:3px solid rgba(255,255,255,.18);border-top-color:#fff;animation:spin .8s linear infinite}
-  .stage.playing .spinner{display:none}
-  @keyframes spin{to{transform:rotate(360deg)}}
-  .msg{position:absolute;left:50%;top:calc(50% + 38px);transform:translateX(-50%);font-size:13px;
-       color:#d0d6df;text-shadow:0 1px 6px rgba(0,0,0,.6);white-space:nowrap}
-  .stage.playing .msg{display:none}
-
-  .cams{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px}
-  .card{position:relative;border-radius:14px;overflow:hidden;cursor:pointer;background:var(--panel);
-        border:1px solid var(--line);text-align:left;padding:0;transition:transform .15s,border-color .15s}
-  .card:hover{transform:translateY(-2px);border-color:#2e3846}
-  .card.on{border-color:var(--accent);box-shadow:0 0 0 3px rgba(59,130,246,.25)}
-  .card .thumb{aspect-ratio:16/9;background:#05070a center/cover no-repeat}
-  .card .meta{display:flex;align-items:center;gap:8px;padding:10px 12px}
-  .card .meta b{font-size:14px;font-weight:600;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .card .key{font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:6px;padding:1px 6px}
-  .card .now{position:absolute;top:8px;left:8px;font-size:10px;font-weight:700;letter-spacing:.06em;
-             padding:3px 7px;border-radius:999px;background:var(--accent);display:none}
-  .card.on .now{display:block}
-  .hint{color:var(--muted);font-size:12px;text-align:center}
-  .toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translateX(-50%) translateY(20px);
-         background:#1c232e;border:1px solid var(--line);padding:10px 16px;border-radius:12px;font-size:14px;
-         opacity:0;transition:all .25s;pointer-events:none}
-  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
-
-  @media (max-width:640px){
-    .app{padding-left:10px;padding-right:10px;gap:12px}
-    .clock{display:none}
-    .stage{border-radius:14px}
-    .title b{font-size:17px}
-    .cams{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;gap:10px;padding-bottom:4px;
-          margin:0 -10px;padding-left:10px;padding-right:10px;scrollbar-width:none}
-    .cams::-webkit-scrollbar{display:none}
-    .card{flex:0 0 42%;scroll-snap-align:start}
-    .card .key{display:none}
-    .nav{display:none}
-    .hint .desk{display:none}
-    .top{gap:8px}
-    .brand{font-size:16px;min-width:0}
-    .seg button{padding:6px 10px}
-    .seg .long{display:none}
-    .tools{right:10px;bottom:10px}
-    .title{left:14px;bottom:12px;right:110px}
-  }
-  @media (min-width:641px){ .hint .mob{display:none} .seg .short{display:none} }
-  @media (max-width:360px){ .brand .txt{display:none} }
-  html,body{overflow-x:hidden}
-</style></head>
+</head>
 <body>
-<div class="app">
-  <div class="top">
-    <div class="brand"><i><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2"
-      stroke-linecap="round" stroke-linejoin="round"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg></i>
-      <span class="txt">Home Cameras</span></div>
-    <div class="spacer"></div>
-    <div class="clock" id="clock"></div>
-    <div class="seg" id="seg" title="Stream quality">
-      <button data-q="main">HD</button><button data-q="sub"><span class="long">Data saver</span><span class="short">Saver</span></button>
+<svg class="sprite" aria-hidden="true">
+  <symbol id="i-live" viewBox="0 0 24 24"><path d="M15.5 10.5 21 7.4v9.2l-5.5-3.1"/><rect x="3" y="6" width="12.5" height="12" rx="3"/></symbol>
+  <symbol id="i-recordings" viewBox="0 0 24 24"><path d="M3.6 12a8.4 8.4 0 1 0 2.6-6.1L3.8 8.2"/><path d="M3.6 3.9v4.4H8"/><path d="M12 7.6V12l3 1.9"/></symbol>
+  <symbol id="i-admin" viewBox="0 0 24 24"><path d="M4 7h9M18.5 7H20M4 17h1.5M11 17h9"/><circle cx="15.7" cy="7" r="2.6"/><circle cx="8.3" cy="17" r="2.6"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path class="solid" d="M8 5.3v13.4a.8.8 0 0 0 1.2.7l10.6-6.7a.8.8 0 0 0 0-1.4L9.2 4.6a.8.8 0 0 0-1.2.7Z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path class="solid" d="M7.2 5h2.4a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H7.2a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Zm7.2 0h2.4a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-2.4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z"/></symbol>
+  <symbol id="i-previous" viewBox="0 0 24 24"><path class="solid" d="M18.5 6.2v11.6a.7.7 0 0 1-1.1.6l-8.6-5.8a.7.7 0 0 1 0-1.2l8.6-5.8a.7.7 0 0 1 1.1.6Z"/><path d="M6 5.8v12.4"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path class="solid" d="M5.5 6.2v11.6c0 .6.6.9 1.1.6l8.6-5.8a.7.7 0 0 0 0-1.2L6.6 5.6a.7.7 0 0 0-1.1.6Z"/><path d="M18 5.8v12.4"/></symbol>
+  <symbol id="i-back10" viewBox="0 0 24 24"><path d="M4.2 12.6a7.9 7.9 0 1 0 2.7-6L4.4 8.9"/><path d="M4.4 4.4v4.5h4.5"/><path d="M9.3 10.9l1.3-.9v5.6M15 10c-1.1 0-1.8.9-1.8 2.2v1.2c0 1.3.7 2.2 1.8 2.2s1.8-.9 1.8-2.2v-1.2c0-1.3-.7-2.2-1.8-2.2Z" stroke-width="1.4"/></symbol>
+  <symbol id="i-full" viewBox="0 0 24 24"><path d="M4 9V5.5C4 4.7 4.7 4 5.5 4H9M15 4h3.5c.8 0 1.5.7 1.5 1.5V9M20 15v3.5c0 .8-.7 1.5-1.5 1.5H15M9 20H5.5c-.8 0-1.5-.7-1.5-1.5V15"/></symbol>
+  <symbol id="i-unfull" viewBox="0 0 24 24"><path d="M9 4v3.5C9 8.3 8.3 9 7.5 9H4M20 9h-3.5c-.8 0-1.5-.7-1.5-1.5V4M15 20v-3.5c0-.8.7-1.5 1.5-1.5H20M4 15h3.5c.8 0 1.5.7 1.5 1.5V20"/></symbol>
+  <symbol id="i-picture" viewBox="0 0 24 24"><path d="M4 8.5C4 7.7 4.7 7 5.5 7h2.2l1.5-2.2h5.6L16.3 7h2.2c.8 0 1.5.7 1.5 1.5v9c0 .8-.7 1.5-1.5 1.5h-13c-.8 0-1.5-.7-1.5-1.5Z"/><circle cx="12" cy="13" r="3.4"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><path d="m14.5 6-6 6 6 6"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="m9.5 6 6 6-6 6"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5.5v13M5.5 12h13"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5.5 12h13"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 18h2"/></symbol>
+  <symbol id="i-computer" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="11.5" rx="2"/><path d="M8.5 20h7M12 16.5V20"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.8v5M12 16h.01"/></symbol>
+</svg>
+
+<nav class="nav" aria-label="Main">
+  <a href="/" data-view="live"><svg><use href="#i-live"/></svg><span>Live</span></a>
+  <a href="/recordings" data-view="recordings"><svg><use href="#i-recordings"/></svg><span>Recordings</span></a>
+  <a href="/admin" data-view="admin"><svg><use href="#i-admin"/></svg><span>Admin</span></a>
+</nav>
+
+<main id="main">
+  <p class="offline" id="offline" role="status" hidden>You’re offline. Reconnecting when the network is back.</p>
+
+  <section class="view split" id="live" aria-label="Live" hidden>
+    <div class="hero">
+      <div class="screen" id="stage">
+        <img id="poster" alt="">
+        <div class="veil">
+          <span class="spinner"></span>
+          <p id="live-message"></p>
+        </div>
+        <button class="icon on-video leave-full" id="live-unfull" aria-label="Leave full screen"><svg><use href="#i-unfull"/></svg></button>
+      </div>
+      <div class="caption">
+        <div class="titles">
+          <h1 id="live-name"></h1>
+          <p class="status" id="live-status" role="status"><i></i><span></span></p>
+        </div>
+        <div class="quality" id="quality" role="group" aria-label="Picture quality">
+          <button data-quality="main">HD</button><button data-quality="sub">Saver</button>
+        </div>
+        <button class="icon" id="picture" aria-label="Save a picture" title="Save a picture"><svg><use href="#i-picture"/></svg></button>
+        <button class="icon" id="live-full" aria-label="Full screen" title="Full screen (F)"><svg><use href="#i-full"/></svg></button>
+      </div>
     </div>
-    <a class="iconbtn" href="/devices" title="Signed-in devices" aria-label="Signed-in devices">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-        stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 18h.01"/></svg></a>
-    <form class="signout" method="post" action="/logout"><button class="iconbtn" title="Sign out" aria-label="Sign out">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-        stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg></button></form>
-  </div>
-
-  <div class="stage" id="stage">
-    <img class="poster" id="poster" alt="">
-    <div class="overlay"></div>
-    <div class="spinner"></div>
-    <div class="msg" id="msg">Connecting…</div>
-    <div class="badge"><span class="dot"></span><span id="badge">Connecting</span></div>
-    <button class="nav prev" id="prev" aria-label="Previous camera">
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"><path d="M15 18l-6-6 6-6"/></svg></button>
-    <button class="nav next" id="next" aria-label="Next camera">
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"><path d="M9 18l6-6-6-6"/></svg></button>
-    <div class="title"><b id="camname"></b><span id="camsub"></span></div>
-    <div class="tools">
-      <button class="iconbtn" id="shot" title="Save a picture" aria-label="Save a picture">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"
-          stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></button>
-      <button class="iconbtn" id="fs" title="Full screen" aria-label="Full screen">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"
-          stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></svg></button>
+    <div class="side">
+      <h2 class="quiet">Cameras</h2>
+      <div class="cameras" id="cameras"></div>
+      <p class="hint">Press 1 to 9 or the arrow keys to change camera</p>
     </div>
-  </div>
+  </section>
 
-  <div class="cams" id="cams"></div>
-  <div class="hint"><span class="desk">Tip: press 1–9 or ← → to switch cameras</span><span class="mob">Swipe the video to switch cameras</span></div>
-</div>
-<div class="toast" id="toast"></div>
+  <section class="view split" id="recordings" aria-label="Recordings" hidden>
+    <div class="hero">
+      <div class="nothing" id="no-player">
+        <svg><use href="#i-play"/></svg>
+        <p>Choose a recording to play it here</p>
+      </div>
+      <div class="player" id="player" hidden>
+        <div class="screen" id="player-screen">
+          <canvas id="still" aria-hidden="true"></canvas>
+          <div class="veil" id="player-veil" role="status"></div>
+        </div>
+        <div class="controls" id="controls">
+          <div class="caption">
+            <div class="titles">
+              <h1 id="player-name"></h1>
+              <p class="stamp" id="stamp"></p>
+            </div>
+            <button class="icon" id="player-close" aria-label="Close the player" title="Close"><svg><use href="#i-close"/></svg></button>
+          </div>
+          <div class="scrub">
+            <input type="range" id="scrub" min="0" step="1" value="0" aria-label="Position">
+            <div class="ends"><span id="elapsed"></span><span id="total"></span></div>
+          </div>
+          <div class="buttons">
+            <button class="icon text" id="speed" aria-label="Speed" title="Speed">1×</button>
+            <button class="icon" id="previous" title="Previous recording (P)"><svg><use href="#i-previous"/></svg></button>
+            <button class="icon" id="back10" aria-label="Back 10 seconds" title="Back 10 seconds (J)"><svg><use href="#i-back10"/></svg></button>
+            <button class="icon main" id="play" title="Play or pause (K)"><svg><use href="#i-play"/></svg></button>
+            <button class="icon" id="next" title="Next recording (N)"><svg><use href="#i-next"/></svg></button>
+            <button class="icon" id="player-full" aria-label="Full screen" title="Full screen (F)"><svg><use href="#i-full"/></svg></button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="side" id="browse">
+      <div class="calendar" id="calendar">
+        <div class="month">
+          <h1 id="month" aria-live="polite"></h1>
+          <button class="icon" id="month-back" aria-label="Previous month"><svg><use href="#i-left"/></svg></button>
+          <button class="icon" id="month-on" aria-label="Next month"><svg><use href="#i-right"/></svg></button>
+        </div>
+        <div class="weekdays" id="weekdays" aria-hidden="true"></div>
+        <div class="days" id="days" role="group" aria-labelledby="month"></div>
+        <div class="note" id="month-note" role="status" hidden></div>
+      </div>
+      <div class="day" id="day">
+        <div class="filter" id="filter" role="group" aria-label="Cameras"></div>
+        <div class="dayhead">
+          <h2 id="date"></h2>
+          <p class="quiet" id="count" role="status"></p>
+        </div>
+        <div class="timeline" id="timeline">
+          <div class="track" id="track" tabindex="0" role="group" aria-label="Timeline of the day"><div id="marks"></div></div>
+          <div class="zoom">
+            <button class="icon" id="zoom-out" aria-label="Show more of the day"><svg><use href="#i-minus"/></svg></button>
+            <button class="icon" id="zoom-in" aria-label="Show less of the day"><svg><use href="#i-plus"/></svg></button>
+          </div>
+        </div>
+        <div id="day-notes"></div>
+        <ul class="list" id="list"></ul>
+      </div>
+    </div>
+  </section>
 
-<script>
-const CAMERAS = [{{cameras}}];
-const SERVER_CODEC = "{{codec}}";
-const MS = window.ManagedMediaSource || window.MediaSource;
-const CODEC = (()=>{
-  for(const c of [SERVER_CODEC,"avc1.640028","avc1.4D4028","avc1.640032","avc1.42E01E"])
-    if(MS && MS.isTypeSupported('video/mp4; codecs="'+c+'"')) return c;
-  return SERVER_CODEC;
-})();
-
-const $ = id => document.getElementById(id);
-const stage=$('stage'), poster=$('poster');
-let quality = localStorage.getItem('quality') || 'main';
-let current = Number(localStorage.getItem('camera')) || CAMERAS[0].id;
-if(!CAMERAS.some(c=>c.id===current)) current = CAMERAS[0].id;
-
-function toast(t){ const el=$('toast'); el.textContent=t; el.classList.add('show');
-  clearTimeout(toast.t); toast.t=setTimeout(()=>el.classList.remove('show'),1800); }
-function report(msg){ try{ navigator.sendBeacon('/log', 'cam '+current+' ('+quality+'): '+msg); }catch(e){} }
-function setStatus(state, text){
-  stage.classList.toggle('playing', state==='playing');
-  $('badge').textContent = state==='playing' ? 'Live' : (state==='retry' ? 'Reconnecting' : 'Connecting');
-  $('msg').textContent = text || 'Connecting…';
-}
-function snapUrl(id){ return '/snap/'+id+'?t='+Date.now(); }
-
-let video=null, ms=null, sb=null, ws=null, queue=[], gen=0, retryTimer=null, retries=0, started=0;
-
-function stopStream(){
-  gen++; clearTimeout(retryTimer);
-  try{ ws && ws.close(); }catch(e){}
-  ws=null; sb=null; ms=null; queue=[];
-  if(video){ try{ video.removeAttribute('src'); video.load(); }catch(e){} video.remove(); video=null; }
-}
-function retry(why){
-  report('restart: '+why);
-  stopStream();
-  retries++;
-  setStatus('retry', retries>2 ? 'Having trouble reaching this camera… retrying' : 'Reconnecting…');
-  retryTimer = setTimeout(startStream, Math.min(1000*retries, 5000));
-}
-function startStream(){
-  stopStream();
-  const my=++gen, id=current;
-  started = performance.now();
-  setStatus('connecting');
-  video=document.createElement('video');
-  video.muted=true; video.autoplay=true; video.playsInline=true; video.disableRemotePlayback=true;
-  stage.insertBefore(video, stage.querySelector('.overlay'));
-  video.addEventListener('playing', ()=>{ if(my!==gen) return; retries=0; setStatus('playing'); });
-  video.addEventListener('error', ()=>{ if(my!==gen) return; const e=video&&video.error;
-    retry('video error '+(e?e.code+' '+e.message:'')); });
-  ms=new MS();
-  video.src=URL.createObjectURL(ms);
-  ms.addEventListener('sourceopen', ()=>{
-    if(my!==gen) return;
-    try{ sb=ms.addSourceBuffer('video/mp4; codecs="'+CODEC+'"'); }
-    catch(e){ setStatus('retry','This browser can’t play the video'); report('codec error '+e); return; }
-    sb.mode='sequence';
-    sb.addEventListener('updateend', ()=>{ if(my===gen) pump(); });
-    sb.addEventListener('error', ()=>{ if(my===gen) retry('sourcebuffer error'); });
-    const proto = location.protocol==='https:'?'wss':'ws';
-    const sock = new WebSocket(proto+'://'+location.host+'/ws/'+id+'?q='+quality);
-    ws=sock; sock.binaryType='arraybuffer';
-    sock.onmessage = ev=>{ if(my!==gen) return; queue.push(new Uint8Array(ev.data)); pump(); };
-    sock.onerror = ()=>{ try{ sock.close(); }catch(e){} };
-    sock.onclose = ev=>{ if(my!==gen) return;
-      if(ev.code===4001){ stopStream(); location.href='/login'; return; }
-      retry('socket closed '+ev.code); };
-  });
-}
-function pump(){
-  if(!sb || !ms || sb.updating || ms.readyState!=='open') return;
-  if(queue.length){ try{ sb.appendBuffer(queue.shift()); }catch(e){ retry('append failed: '+e.name); } return; }
-  try{
-    if(!sb.buffered.length) return;
-    const s=sb.buffered.start(0), e=sb.buffered.end(sb.buffered.length-1);
-    if(video.currentTime < s) video.currentTime = s;
-    const lag = e - video.currentTime;
-    if(lag > 3) { video.currentTime = e - 0.3; video.playbackRate = 1; }
-    else video.playbackRate = lag > 0.8 ? 1.15 : 1;
-    if(video.paused) video.play().catch(()=>{});
-    if(e - s > 30 && video.currentTime - s > 10) sb.remove(s, video.currentTime - 5);
-  }catch(err){}
-}
-
-function cam(id){ return CAMERAS.find(c=>c.id===id); }
-function select(id){
-  current=id; localStorage.setItem('camera', id);
-  retries=0;
-  const c=cam(id);
-  $('camname').textContent=c.name;
-  $('camsub').textContent=(quality==='main'?'HD':'Data saver')+' · Camera '+id;
-  document.title=c.name+' · Home Cameras';
-  document.querySelectorAll('.card').forEach(el=>el.classList.toggle('on', Number(el.dataset.id)===id));
-  const thumb=document.querySelector('.card[data-id="'+id+'"] .thumb');
-  const bg = thumb && thumb.dataset.src;
-  poster.src = bg || snapUrl(id);
-  setStatus('connecting');
-  startStream();
-}
-function step(d){
-  const i=CAMERAS.findIndex(c=>c.id===current);
-  select(CAMERAS[(i+d+CAMERAS.length)%CAMERAS.length].id);
-}
-
-CAMERAS.forEach((c,i)=>{
-  const b=document.createElement('button'); b.className='card'; b.dataset.id=c.id;
-  b.innerHTML='<div class="now">LIVE</div><div class="thumb"></div><div class="meta"><b></b><span class="key">'+(i+1)+'</span></div>';
-  b.querySelector('b').textContent=c.name;
-  b.onclick=()=>{ if(c.id!==current) select(c.id); };
-  $('cams').appendChild(b);
-});
-function refreshThumbs(){
-  if(document.hidden) return;
-  CAMERAS.forEach(c=>{
-    const url=snapUrl(c.id), img=new Image();
-    img.onload=()=>{ const t=document.querySelector('.card[data-id="'+c.id+'"] .thumb');
-      if(t){ t.style.backgroundImage='url("'+url+'")'; t.dataset.src=url; }
-      if(c.id===current && !stage.classList.contains('playing')) poster.src=url; };
-    img.src=url;
-  });
-}
-
-function paintSeg(){ document.querySelectorAll('#seg button').forEach(b=>b.classList.toggle('on', b.dataset.q===quality)); }
-document.querySelectorAll('#seg button').forEach(b=>b.onclick=()=>{
-  if(quality===b.dataset.q) return;
-  quality=b.dataset.q; localStorage.setItem('quality', quality); paintSeg();
-  toast(quality==='main'?'HD quality':'Data saver on'); select(current);
-});
-
-$('prev').onclick=()=>step(-1);
-$('next').onclick=()=>step(1);
-$('fs').onclick=()=>{
-  if(document.fullscreenElement){ document.exitFullscreen(); return; }
-  if(stage.requestFullscreen) stage.requestFullscreen().catch(()=>{});
-  else if(video && video.webkitEnterFullscreen) video.webkitEnterFullscreen();
-};
-$('shot').onclick=()=>{
-  if(!video || !video.videoWidth){ toast('Wait for the live video first'); return; }
-  const cv=document.createElement('canvas'); cv.width=video.videoWidth; cv.height=video.videoHeight;
-  cv.getContext('2d').drawImage(video,0,0);
-  const a=document.createElement('a');
-  const ts=new Date().toISOString().slice(0,19).replace(/[:T]/g,'-');
-  a.download=cam(current).name.replace(/\s+/g,'-')+'-'+ts+'.jpg';
-  a.href=cv.toDataURL('image/jpeg',0.92); a.click(); toast('Picture saved');
-};
-document.addEventListener('keydown', e=>{
-  if(e.target.tagName==='INPUT') return;
-  if(e.key==='ArrowRight') step(1);
-  else if(e.key==='ArrowLeft') step(-1);
-  else if(e.key==='f') $('fs').click();
-  else if(/^[1-9]$/.test(e.key) && CAMERAS[e.key-1]) select(CAMERAS[e.key-1].id);
-});
-let tx=null, ty=null;
-stage.addEventListener('touchstart', e=>{ tx=e.touches[0].clientX; ty=e.touches[0].clientY; }, {passive:true});
-stage.addEventListener('touchend', e=>{
-  if(tx===null) return;
-  const dx=e.changedTouches[0].clientX-tx, dy=e.changedTouches[0].clientY-ty; tx=null;
-  if(Math.abs(dx)>50 && Math.abs(dx)>Math.abs(dy)*1.5) step(dx<0?1:-1);
-}, {passive:true});
-document.addEventListener('visibilitychange', ()=>{
-  if(document.hidden) stopStream(); else { select(current); refreshThumbs(); }
-});
-function tick(){ $('clock').textContent=new Date().toLocaleTimeString([], {hour:'numeric', minute:'2-digit'}); }
-setInterval(tick, 15000); tick();
-
-paintSeg();
-select(current);
-refreshThumbs();
-setInterval(refreshThumbs, 20000);
-</script>
-</body></html>
+  <section class="view page" id="admin" aria-label="Admin" hidden>
+    <h1>Admin</h1>
+    <h2>Signed-in devices</h2>
+    <p class="quiet">Trusted devices stay signed in. Remove any that you don’t recognise or no longer use. They will need the password again.</p>
+    <div id="devices"></div>
+    <div class="actions">
+      <button class="button" id="remove-others">Sign out all other devices</button>
+      <form method="post" action="/logout"><button class="button">Sign out of this device</button></form>
+    </div>
+  </section>
+</main>
+<div class="toast" id="toast" role="status"></div>
+<noscript><p class="offline">This page needs JavaScript.</p></noscript>
+</body>
+</html>

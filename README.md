@@ -48,6 +48,8 @@ docker compose up --build -d viewer
 | `just serve`   | Publish on this machine's Tailscale name                 |
 | `just unserve` | Stop publishing on Tailscale                             |
 | `just check`   | Format, lint and test (needs Rust and ffmpeg)            |
+| `just e2e`     | Test the pages in Chromium (also needs Node 22)          |
+| `just shots`   | Take pictures of every view, with invented recordings    |
 
 ## Remote access with Tailscale
 
@@ -80,8 +82,7 @@ internet; do not use Tailscale Funnel or a router port-forward.
 ## Sign-in
 
 Ticking **Trust this device** keeps that browser signed in, including across
-restarts. Signed-in devices are listed and can be removed on the **Devices**
-page. Other sign-ins end when the browser closes, or after 12 hours. Changing the
+restarts. Signed-in devices are listed and can be removed under **Admin**. Other sign-ins end when the browser closes, or after 12 hours. Changing the
 web password signs every device out. After ten wrong passwords in a row, new
 sign-ins are limited to two attempts a minute; signed-in devices are unaffected.
 
@@ -90,8 +91,9 @@ sign-ins are limited to two attempts a minute; signed-in devices are unaffected.
 ```
 src/
   main.rs       routes and server start-up
+  pages.rs      the page, its scripts and styles, and security headers
   config.rs     settings from the environment
-  auth.rs       sign-in, sign-out and the devices page
+  auth.rs       sign-in, sign-out and the list of devices
   limit.rs      rate limiting
   files.rs      private, crash-safe file writes
   devices.rs    persistent signed-in device store
@@ -104,7 +106,8 @@ src/
   snapshot.rs   cached still images for the camera picker
   tls.rs        self-signed certificate and connection limit
   setup.rs      interactive .env writer
-web/            HTML pages
+web/            the pages: plain HTML, CSS and JavaScript modules, built into the binary
+e2e/            browser tests and unit tests of the pages; not part of the image
 assets/         app icons
 ```
 

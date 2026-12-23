@@ -1,9 +1,10 @@
 //! One recording being read from the DVR, on a connection of its own.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use time::PrimitiveDateTime;
-use tokio::time::timeout;
+use tokio::time::{timeout, Instant};
 
 use super::link::Link;
 use super::session::{Dvr, Session, Slot};
@@ -21,7 +22,9 @@ pub struct Playback {
     packets: PacketDecoder,
     frames: Assembler,
     ended: bool,
-    ask_again: std::time::Duration,
+    /// How long it took to have a signed-in session, to connect, and to be answered.
+    pub took: [Duration; 3],
+    ask_again: Duration,
     /// Keeps the main connection signed in, which the DVR requires during playback.
     _session: Session,
 }
@@ -36,8 +39,11 @@ impl Dvr {
         start: PrimitiveDateTime,
         end: PrimitiveDateTime,
     ) -> Result<Playback, DvrError> {
+        let started = Instant::now();
         let session = self.session().await?;
+        let signed_in = started.elapsed();
         let mut link = self.connect().await?;
+        let connected = started.elapsed();
         let open = Request::OpenPlayback {
             session: session.id,
             channel,
@@ -56,6 +62,11 @@ impl Dvr {
             packets: PacketDecoder::new(decoder.into_rest()),
             frames: Assembler::default(),
             ended: false,
+            took: [
+                signed_in,
+                connected.saturating_sub(signed_in),
+                started.elapsed().saturating_sub(connected),
+            ],
             ask_again: self.timing.ask_again,
             _session: session,
         })

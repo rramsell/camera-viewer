@@ -44,3 +44,14 @@ check:
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
     cargo test --quiet
+
+# Test the pages in a browser, against a fake DVR (also requires Node 22)
+e2e:
+    npm --prefix e2e ci --no-audit --no-fund
+    npm --prefix e2e run browser
+    npm --prefix e2e run unit
+    npm --prefix e2e test
+
+# Take pictures of every view, with invented recordings, into e2e/screenshots
+shots:
+    npm --prefix e2e run shots

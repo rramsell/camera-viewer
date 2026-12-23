@@ -1,6 +1,7 @@
 //! A TCP connection to the DVR. This is the only code that writes to one, and it
 //! accepts only a `Request`.
 
+use std::future::Future;
 use std::time::Duration;
 
 use bytes::BytesMut;
@@ -12,6 +13,23 @@ use super::wire::{Message, MessageDecoder, Request};
 use super::DvrError;
 
 const CHUNK: usize = 64 * 1024;
+/// The DVR sometimes loses a request to connect, and the system only repeats it after
+/// a second. It normally answers within 20 ms.
+const SECOND_TRY: Duration = Duration::from_millis(250);
+
+/// Tries again beside the first attempt if that takes longer than `wait`, and uses
+/// whichever finishes first.
+async fn race<T, F: Future<Output = T>>(attempt: impl Fn() -> F, wait: Duration) -> T {
+    let first = attempt();
+    tokio::pin!(first);
+    if let Ok(done) = timeout(wait, &mut first).await {
+        return done;
+    }
+    tokio::select! {
+        done = &mut first => done,
+        done = attempt() => done,
+    }
+}
 
 pub struct Link {
     stream: TcpStream,
@@ -22,7 +40,8 @@ pub struct Link {
 
 impl Link {
     pub async fn connect(host: &str, port: u16, limit: Duration) -> Result<Self, DvrError> {
-        let stream = timeout(limit, TcpStream::connect((host, port)))
+        let connect = || TcpStream::connect((host, port));
+        let stream = timeout(limit, race(connect, SECOND_TRY))
             .await
             .map_err(|_| DvrError::Unreachable)?
             .map_err(|_| DvrError::Unreachable)?;
@@ -73,5 +92,32 @@ impl Link {
             }
         };
         timeout(limit, wait).await.unwrap_or(Err(DvrError::Lost))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lost_attempt_is_overtaken_by_a_second() {
+        let started = tokio::time::Instant::now();
+        let tries = Cell::new(0);
+        let attempt = || {
+            tries.set(tries.get() + 1);
+            let n = tries.get();
+            async move {
+                if n == 1 {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                n
+            }
+        };
+        assert_eq!(race(attempt, SECOND_TRY).await, 2);
+        assert_eq!(started.elapsed(), SECOND_TRY);
+        assert_eq!(race(attempt, SECOND_TRY).await, 3, "at once");
+        assert_eq!(tries.get(), 3, "a quick answer needs no second try");
     }
 }

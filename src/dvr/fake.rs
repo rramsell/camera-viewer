@@ -1,6 +1,7 @@
 //! A DVR for tests: a TCP server that speaks the protocol and can misbehave.
 //! Its video is real H.264, made here, so ffmpeg accepts it.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -59,6 +60,10 @@ pub struct Script {
     pub recordings: Vec<(u32, PrimitiveDateTime, PrimitiveDateTime)>,
     pub search: Search,
     pub video: Video,
+    /// Days whose searches fail.
+    pub refused_days: Vec<time::Date>,
+    /// Real pictures for each camera, repeated for as long as a recording lasts.
+    pub pictures: HashMap<u32, Vec<Vec<u8>>>,
     /// Extra bytes of padding in every frame, to move more data.
     pub padding: usize,
 }
@@ -68,6 +73,8 @@ pub struct Fake {
     pub script: Mutex<Script>,
     /// Type and sub-type of every message received.
     pub received: Mutex<Vec<(u16, u16)>>,
+    /// Camera and start time of every playback opened.
+    pub opened: Mutex<Vec<(u32, PrimitiveDateTime)>>,
     pub connections: AtomicUsize,
     pub playbacks: AtomicUsize,
     pub video_bytes: AtomicU64,
@@ -130,9 +137,12 @@ impl Fake {
                 ],
                 search: Search::Normal,
                 video: Video::Normal,
+                refused_days: Vec::new(),
+                pictures: HashMap::new(),
                 padding: 0,
             }),
             received: Mutex::default(),
+            opened: Mutex::default(),
             connections: AtomicUsize::new(0),
             playbacks: AtomicUsize::new(0),
             video_bytes: AtomicU64::new(0),
@@ -223,7 +233,8 @@ impl Fake {
                 .filter(|r| r.1 <= to && r.2 >= from)
                 .flat_map(|r| record(r.1, r.2, 1_000_000))
                 .collect();
-            (s.search, list)
+            let refused = s.refused_days.contains(&from.date());
+            (if refused { Search::Refuse(9) } else { s.search }, list)
         };
         // As the real DVR does: found nothing is ack 1 with no body.
         let found = plain_reply(u16::from(list.is_empty()), 0x6F, sequence, &list);
@@ -261,11 +272,13 @@ impl Fake {
         let camera = u32::from_le_bytes(body[4..8].try_into().unwrap()) + 1;
         let (from, to) = (read_time(&body[12..]), read_time(&body[20..]));
         let _open = Open::new(&self.playbacks);
-        let (video, padding, recording) = {
+        self.opened.lock().unwrap().push((camera, from));
+        let (video, padding, pictures, recording) = {
             let s = self.script.lock().unwrap();
             let mut all = s.recordings.iter();
             let found = all.find(|r| r.0 == camera && r.1 <= from && r.2 >= from);
-            (s.video, s.padding, found.copied())
+            let pictures = s.pictures.get(&camera).cloned().unwrap_or_default();
+            (s.video, s.padding, pictures, found.copied())
         };
         if let Video::Refuse(ack) = video {
             return stream.write_all(&reply(ack, 0x79, sequence, b"")).await;
@@ -296,7 +309,10 @@ impl Fake {
         let skip = (from - start).whole_seconds().unsigned_abs() * FPS;
         let seconds = (to.min(end) - start).whole_seconds().unsigned_abs();
         for n in skip..seconds * FPS {
-            let data = h264::picture(n, padding);
+            let data = match pictures.len() {
+                0 => h264::picture(n, padding),
+                len => pictures[usize::try_from(n).unwrap() % len].clone(),
+            };
             let micros =
                 start.assume_utc().unix_timestamp().unsigned_abs() * 1_000_000 + KEYFRAME_OFFSET;
             let frame = frame(n, micros + n * 1_000_000 / FPS, &data);

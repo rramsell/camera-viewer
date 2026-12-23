@@ -13,7 +13,7 @@ Error codes, wherever an `error` or `code` appears:
 | `unreachable`   | No connection to the DVR                                             |
 | `lost`          | The DVR stopped responding                                           |
 | `failed`        | The DVR or ffmpeg answered with an error or something unreadable     |
-| `busy`          | Playback only: both places for viewers are taken                     |
+| `busy`          | Playback only: both places for viewers are taken, also on resuming   |
 | `empty`         | Playback only: the range has no video                                |
 | `paused`        | Playback only: no credit for 11 minutes                              |
 | `bad_request`   | Playback only: the page sent a message that is not listed below      |
@@ -91,4 +91,15 @@ Refused with 401 (not signed in), 403 (another site's page), 404 (no such camera
 
 The server starts with a credit of 10 s. Send `until = currentTime + 25` about once a
 second. While paused, just stop raising it: video resumes without a gap for up to
-11 minutes. A page that takes no data for 10 s although it has credit is dropped.
+11 minutes. After 60 s the place is given to anyone who wants it, so resuming later than
+that can fail with `busy`. A page that takes no data for 10 s although it has credit is dropped.
+
+## `GET /api/devices`
+
+The signed-in devices, most recently used first. `created` and `last` are seconds since
+1970, and `me` marks the one asking. Remove one with `POST /devices` and `id`, or all the
+others with `others=1`, as a form.
+
+```json
+[{ "id": "3f1c", "label": "Chrome on Android", "created": 1781000000, "last": 1781003600, "trusted": true, "me": true }]
+```

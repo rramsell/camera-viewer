@@ -22,6 +22,8 @@ mod stream;
 mod tls;
 
 #[cfg(test)]
+mod e2e;
+#[cfg(test)]
 mod tests;
 
 use std::net::SocketAddr;
@@ -29,6 +31,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::middleware::{from_fn, from_fn_with_state};
+use axum::response::Redirect;
 use axum::routing::{get, post};
 use axum::Router;
 use axum_server::tls_rustls::RustlsAcceptor;
@@ -75,16 +78,21 @@ impl AppState {
 
 fn router(state: AppState) -> Router {
     let api = Router::new()
+        .route("/api/devices", get(auth::devices_list))
         .route("/api/recordings", get(recordings::list_handler))
         .route("/api/recordings/days", get(recordings::days_handler))
         .route_layer(from_fn_with_state(state.clone(), auth::api));
     Router::new()
         .route("/", get(pages::index))
+        .route("/recordings", get(pages::index))
+        .route("/admin", get(pages::index))
+        .route("/static/{version}/{file}", get(pages::static_file))
         .route("/login", get(auth::login_page).post(auth::login_submit))
         .route("/logout", post(auth::logout))
         .route(
             "/devices",
-            get(auth::devices_page).post(auth::devices_remove),
+            // The address of the old devices page, which may be bookmarked.
+            get(|| async { Redirect::to("/admin") }).post(auth::devices_remove),
         )
         .route("/snap/{cam}", get(snapshot::handler))
         .route("/ws/{cam}", get(stream::ws_handler))
@@ -99,6 +107,7 @@ fn router(state: AppState) -> Router {
         .merge(api)
         .layer(from_fn(auth::same_origin))
         .layer(from_fn(pages::time_limit))
+        .layer(from_fn(pages::security_headers))
         .with_state(state)
 }
 
@@ -119,19 +128,26 @@ async fn main() {
 
     let app = router(state);
 
+    let handle = axum_server::Handle::new();
+    tokio::spawn(shutdown_on_signal(handle.clone()));
+    if let Err(e) = serve(&cfg, app, handle).await {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+    state_devices.flush();
+    println!("stopped");
+}
+
+/// Serves the site over TLS until `handle` is told to stop.
+async fn serve(cfg: &Config, app: Router, handle: axum_server::Handle) -> Result<(), String> {
     // ring lacks post-quantum key exchange, which isn't needed for a LAN/Tailscale service.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
 
-    let tls = tls::load(&cfg.data_dir, &cfg.tls_hosts)
+    let dir = &cfg.data_dir;
+    let tls = tls::load(dir, &cfg.tls_hosts)
         .await
-        .unwrap_or_else(|e| {
-            eprintln!(
-                "error: could not prepare TLS certificate in {}: {e}",
-                cfg.data_dir
-            );
-            std::process::exit(1);
-        });
+        .map_err(|e| format!("could not prepare TLS certificate in {dir}: {e}"))?;
     tokio::spawn(tls::keep_renewed(
         tls.clone(),
         cfg.data_dir.clone(),
@@ -144,8 +160,6 @@ async fn main() {
         cfg.cameras,
         cfg.tls_hosts.join(", ")
     );
-    let handle = axum_server::Handle::new();
-    tokio::spawn(shutdown_on_signal(handle.clone()));
     let acceptor = RustlsAcceptor::new(tls).acceptor(tls::Limited::new());
     let mut server = axum_server::bind(addr).acceptor(acceptor).handle(handle);
     let http = server.http_builder();
@@ -157,12 +171,10 @@ async fn main() {
         .timer(TokioTimer::new())
         .keep_alive_interval(HEADER_TIMEOUT)
         .max_concurrent_streams(16);
-    if let Err(e) = server.serve(app.into_make_service()).await {
-        eprintln!("error: server stopped: {e}");
-        std::process::exit(1);
-    }
-    state_devices.flush();
-    println!("stopped");
+    server
+        .serve(app.into_make_service())
+        .await
+        .map_err(|e| format!("server stopped: {e}"))
 }
 
 /// Stops the server on Ctrl+C or SIGTERM (`docker stop`). As PID 1 in a container

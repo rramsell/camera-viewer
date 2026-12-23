@@ -92,6 +92,12 @@ impl Snapshots {
         }
     }
 
+    /// A picture that did not come from the DVR.
+    #[cfg(test)]
+    pub fn put(&self, cam: u32, jpeg: Vec<u8>) {
+        self.slots[&cam].store(jpeg);
+    }
+
     pub fn warm_up(&self, cfg: &Arc<Config>) {
         for (&cam, slot) in &self.slots {
             tokio::spawn(refresh(cfg.clone(), slot.clone(), cam));

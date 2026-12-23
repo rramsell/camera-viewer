@@ -24,6 +24,7 @@ Behaviour that must not regress:
 - Changing the web password signs out every device.
 
 **Devices**
+- Listed under Admin (`/devices` leads there since the redesign).
 - Listed most recently used first, removable one at a time or all others at once.
 - Signing out, removal or expiry closes that device's open streams at once with close
   code 4001, which sends the page to `/login`.

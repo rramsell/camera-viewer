@@ -46,6 +46,17 @@ pub struct Recordings {
     pub dvr: Arc<Dvr>,
     cameras: Vec<u32>,
     cache: Mutex<Cache>,
+    /// Playbacks that have no video yet.
+    starting: watch::Sender<usize>,
+}
+
+/// Exists while a playback is starting.
+pub struct Starting(Arc<Recordings>);
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        self.0.starting.send_modify(|n| *n -= 1);
+    }
 }
 
 #[derive(Default)]
@@ -191,7 +202,15 @@ impl Recordings {
             dvr,
             cameras: cameras.to_vec(),
             cache: Mutex::default(),
+            starting: watch::Sender::new(0),
         })
+    }
+
+    /// Holds back the loading of months, which slows the DVR down, until the result
+    /// is dropped. Someone is waiting for a playback, and nobody for a whole month.
+    pub fn playback_starting(self: &Arc<Self>) -> Starting {
+        self.starting.send_modify(|n| *n += 1);
+        Starting(self.clone())
     }
 
     /// One camera's recordings on one day. Everyone asking at once shares a search.
@@ -247,7 +266,9 @@ impl Recordings {
     /// never has to wait for more than one of them.
     async fn load_months(self: Arc<Self>) {
         let mut failures = 0;
+        let mut starting = self.starting.subscribe();
         loop {
+            let _ = starting.wait_for(|n| *n == 0).await;
             let next = {
                 let mut cache = self.cache.lock().unwrap();
                 let next = cache.next_wanted();
@@ -561,6 +582,21 @@ mod tests {
             assert_eq!(states(&reply, 3, "unknown").len(), 31, "{mode:?}");
             assert!(reply.error.is_some(), "{mode:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn months_wait_while_a_playback_starts() {
+        let fake = Fake::start().await;
+        let recordings = Recordings::new(fake.client(quick()), &[1]);
+        let starting = recordings.playback_starting();
+        assert!(recordings.month(parse_month("2026-12").unwrap()).pending);
+        // A day that someone asks for is still searched.
+        let day = recordings.day(1, date("2026-12-10")).await;
+        assert_eq!(day.unwrap().len(), 2);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(fake.count(SEARCH), 1);
+        drop(starting);
+        assert_eq!(loaded(&recordings, "2026-12").await.error, None);
     }
 
     #[tokio::test]
