@@ -8,6 +8,8 @@
 mod auth;
 mod config;
 mod devices;
+#[allow(dead_code, unused_imports)] // used from the next commit on
+mod dvr;
 mod feed;
 mod files;
 mod limit;

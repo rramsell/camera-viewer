@@ -1,0 +1,99 @@
+//! One recording being read from the DVR, on a connection of its own.
+
+use std::sync::Arc;
+
+use time::PrimitiveDateTime;
+use tokio::time::timeout;
+
+use super::link::Link;
+use super::session::{Dvr, Session, Slot};
+use super::wire::{
+    Assembler, Channel, Frame, MessageDecoder, Packet, PacketDecoder, Request, OPEN_PLAYBACK,
+};
+use super::DvrError;
+
+/// Unanswered requests for data in a row before giving up.
+const MAX_ASKS: u32 = 4;
+
+/// Dropping this closes its connection.
+pub struct Playback {
+    link: Link,
+    packets: PacketDecoder,
+    frames: Assembler,
+    ended: bool,
+    ask_again: std::time::Duration,
+    /// Keeps the main connection signed in, which the DVR requires during playback.
+    _session: Session,
+}
+
+impl Dvr {
+    /// Starts reading `channel` from `start` to `end`. Nothing more is read from the
+    /// DVR than is asked for with `next_frame`.
+    pub async fn play(
+        self: &Arc<Self>,
+        _slot: &Slot,
+        channel: Channel,
+        start: PrimitiveDateTime,
+        end: PrimitiveDateTime,
+    ) -> Result<Playback, DvrError> {
+        let session = self.session().await?;
+        let mut link = self.connect().await?;
+        let open = Request::OpenPlayback {
+            session: session.id,
+            channel,
+            start,
+            end,
+        };
+        let sequence = link.send(&open).await?;
+        let mut decoder = MessageDecoder::default();
+        let reply = link.reply(&mut decoder, OPEN_PLAYBACK, sequence).await?;
+        if reply.ack != 0 {
+            return Err(DvrError::Refused(reply.ack));
+        }
+        link.send(&Request::MoreData).await?;
+        Ok(Playback {
+            link,
+            packets: PacketDecoder::new(decoder.into_rest()),
+            frames: Assembler::default(),
+            ended: false,
+            ask_again: self.timing.ask_again,
+            _session: session,
+        })
+    }
+}
+
+impl Playback {
+    /// The next frame, or `None` at the end of the recording. While this is not
+    /// being called, unread data fills the connection and the DVR has to wait.
+    pub async fn next_frame(&mut self) -> Result<Option<Frame>, DvrError> {
+        let mut asks = 0;
+        while !self.ended {
+            while let Some(packet) = self.packets.next_packet() {
+                match packet {
+                    Packet::End => {
+                        self.ended = true;
+                        return Ok(None);
+                    }
+                    Packet::Fragment(f) => {
+                        let joined = self.frames.add(&f).map_err(DvrError::Garbled)?;
+                        if let Some(frame) = joined.as_ref().and_then(Frame::parse) {
+                            return Ok(Some(frame));
+                        }
+                    }
+                }
+            }
+            match timeout(self.ask_again, self.link.receive(self.packets.buffer())).await {
+                Ok(received) => {
+                    received?;
+                    asks = 0;
+                }
+                Err(_) if asks < MAX_ASKS => {
+                    asks += 1;
+                    self.link.send(&Request::MoreData).await?;
+                }
+                Err(_) => return Err(DvrError::Lost),
+            }
+        }
+        Ok(None)
+    }
+}

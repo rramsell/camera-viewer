@@ -151,7 +151,7 @@ fn ask_secret(
     }
 }
 
-fn read_env(path: &str) -> Values {
+pub fn read_env(path: &str) -> Values {
     let Ok(text) = std::fs::read_to_string(path) else {
         return Values::new();
     };
