@@ -29,8 +29,10 @@ export function month() {
 
 export const test = base.extend({
   names: ['1=Front door,2=Courtyard,3=Garden,4=Garage', { option: true }],
-  server: async ({ names }, use, info) => {
-    const server = await startServer(names);
+  /** Whether the viewer has the token of an uploader. */
+  uploader: [true, { option: true }],
+  server: async ({ names, uploader }, use, info) => {
+    const server = await startServer(names, uploader);
     await server.tell({ recordings: month() });
     await use(server);
     if (info.status !== info.expectedStatus) await info.attach('server log', { body: server.log() });

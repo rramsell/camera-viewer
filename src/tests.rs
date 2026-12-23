@@ -679,7 +679,7 @@ async fn a_dropped_dvr_connection_is_picked_up_again() {
 #[tokio::test]
 #[ignore = "runs until stopped"]
 async fn fake_dvr_server() {
-    let fake = Fake::start_on(19000).await;
+    let fake = Fake::start_on("127.0.0.1:19000").await;
     let end = at("2026-12-10T08:10:00");
     fake.set(|s| {
         s.recordings.push((1, at("2026-12-10T08:00:00"), end));

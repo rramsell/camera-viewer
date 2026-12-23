@@ -11,25 +11,33 @@ setup:
     docker compose build viewer
     docker compose run --rm setup
 
-# Build and start the viewer in the background
+# Build and start the viewer and the uploader in the background
 up:
-    docker compose up --build -d viewer
+    docker compose up --build -d viewer uploader
 
-# Stop the viewer
+# Stop both
 down:
     docker compose down
 
-# Restart the viewer without rebuilding, with the current .env
+# Restart both without rebuilding, with the current .env
 restart:
-    docker compose up -d --force-recreate viewer
+    docker compose up -d --force-recreate viewer uploader
 
-# Follow the viewer's logs
+# Follow the logs
 logs:
-    docker compose logs -f viewer
+    docker compose logs -f viewer uploader
 
 # Show container status
 status:
     docker compose ps
+
+# Sign in to Proton: shows a link to open in a browser, and waits
+proton-login:
+    docker compose exec uploader proton-drive auth login
+
+# Sign out of Proton
+proton-logout:
+    docker compose exec uploader proton-drive auth logout
 
 # Publish the viewer on this machine's Tailscale name with a trusted certificate
 serve:
@@ -56,3 +64,7 @@ e2e:
 # Take pictures of every view, with invented recordings, into e2e/screenshots
 shots:
     npm --prefix e2e run shots
+
+# Test the real images together, with a fake DVR and a fake Proton (also requires Node 22)
+containers:
+    node e2e/containers/run.mjs

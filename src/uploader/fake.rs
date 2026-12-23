@@ -106,9 +106,18 @@ impl FakeProton {
     }
 
     pub fn set(&self, key: &str, value: Value) {
+        // The tool takes the same lock, or one of the changes could be lost.
+        let lock = self.dir.join("session/fake.lock");
+        for _ in 0..200 {
+            if std::fs::create_dir(&lock).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let mut state = self.state();
         state[key] = value;
         std::fs::write(self.dir.join("session/fake.json"), state.to_string()).unwrap();
+        let _ = std::fs::remove_dir(&lock);
     }
 
     /// How the next uploads go wrong. After them, all goes well.

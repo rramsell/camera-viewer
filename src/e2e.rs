@@ -18,6 +18,7 @@ use crate::dvr::clock::parse_date;
 use crate::dvr::fake::{at, Fake, Search, Video, PASSWORD, USER};
 use crate::dvr::Timing;
 use crate::feed::Feeds;
+use crate::uploader::fake::{self, FakeProton};
 use crate::{router, serve, AppState};
 
 const UI_PASSWORD: &str = "an-invented-password";
@@ -37,6 +38,9 @@ struct Command {
     sign_out: bool,
     /// Takes all the places for viewers, or gives them back.
     busy: Option<bool>,
+    /// How the next uploads go wrong, and whether Proton is signed out.
+    uploads: Option<Vec<String>>,
+    signed_out: Option<bool>,
     /// Goes away, with every connection.
     stop: bool,
 }
@@ -62,6 +66,8 @@ async fn e2e_server() {
     let env = |key: &str| std::env::var(key).unwrap_or_else(|_| panic!("{key} is not set"));
     let media = env("E2E_MEDIA");
     let fake = Fake::start().await;
+    let proton = FakeProton::start("e2e").await;
+    let uploader = std::env::var("E2E_NO_UPLOADER").is_err();
     let dir = std::env::temp_dir().join(format!("cv-e2e-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let cfg = Arc::new(Config::from_lookup(|key| match key {
@@ -74,6 +80,8 @@ async fn e2e_server() {
         "NAMES" => Some(env("E2E_NAMES")),
         "PORT" => Some("0".into()),
         "DATA_DIR" => dir.to_str().map(Into::into),
+        "UPLOADER" => Some(proton.host.clone()),
+        "UPLOADER_TOKEN" if uploader => Some(fake::TOKEN.into()),
         _ => None,
     }));
 
@@ -105,6 +113,7 @@ async fn e2e_server() {
     }
 
     let handle = axum_server::Handle::new();
+    tokio::spawn(state.saves.clone().run());
     let app = router(state.clone());
     let (server_cfg, server_handle) = (cfg.clone(), handle.clone());
     tokio::spawn(async move { serve(&server_cfg, app, server_handle).await });
@@ -143,6 +152,13 @@ async fn e2e_server() {
                 Some(other) => panic!("unknown video mode {other}"),
             }
         });
+        if let Some(uploads) = &c.uploads {
+            let uploads: Vec<_> = uploads.iter().map(String::as_str).collect();
+            proton.uploads(&uploads);
+        }
+        if let Some(out) = c.signed_out {
+            proton.set("signed_out", json!(out));
+        }
         if c.sign_out {
             state.devices.remove_others("");
         }
@@ -167,10 +183,19 @@ async fn e2e_server() {
             .collect();
         println!(
             "{}",
-            json!({"playbacks": fake.playbacks.load(SeqCst), "opened": opened})
+            json!({"playbacks": fake.playbacks.load(SeqCst), "opened": opened, "files": proton.files()})
         );
     }
     handle.shutdown();
     state.devices.flush();
+    state.saves.flush();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The fake DVR alone, for the test of the containers.
+#[tokio::test]
+#[ignore = "started by the test of the containers"]
+async fn fake_dvr() {
+    let _fake = Fake::start_on("0.0.0.0:9000").await;
+    std::future::pending::<()>().await;
 }

@@ -36,7 +36,7 @@ export function toast(text) {
   node.textContent = text;
   node.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => node.classList.remove('show'), 2500);
+  toastTimer = setTimeout(() => node.classList.remove('show'), Math.max(2500, text.length * 80));
 }
 
 /** Leaves for the sign-in page, which says why. */

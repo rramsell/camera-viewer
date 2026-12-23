@@ -8,6 +8,7 @@ import { $, setText } from './dom.js';
 import { createAdmin } from './admin.js';
 import { createLive } from './live.js';
 import { createRecordings } from './recordings.js';
+import { createSaves } from './saves.js';
 
 const config = JSON.parse($('config').textContent);
 const depth = () => history.state?.depth ?? 0;
@@ -18,10 +19,11 @@ const router = {
   replace(url) { history.replaceState({ ...history.state }, '', url); show(); },
 };
 
+const saves = createSaves();
 const views = {
   live: createLive(config),
-  recordings: createRecordings(config, router),
-  admin: createAdmin(),
+  recordings: createRecordings(config, router, saves),
+  admin: createAdmin(config, saves),
 };
 const viewAt = path => ({ '/recordings': 'recordings', '/admin': 'admin' })[path] ?? 'live';
 let current = null;

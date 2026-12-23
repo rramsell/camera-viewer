@@ -34,8 +34,11 @@ statics!(
     "playback.js",
     "player.js",
     "recordings.js",
+    "saves.js",
+    "saving.js",
     "time.js",
     "timeline.js",
+    "trim.js",
 );
 
 /// Only this site's own files run or load, so that even a flaw that lets someone put

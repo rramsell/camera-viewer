@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import * as T from '../../web/time.js';
 import { combine, dayView, latestDay, merge, weeks } from '../../web/calendar.js';
 import { DAY, TARGET, clampScale, fit, labelStep, layout, maxScale, zoomInto } from '../../web/timeline.js';
+import * as S from '../../web/saving.js';
 import { AHEAD, ERRORS, LatestSeek, Times, credit, explain, isBuffered } from '../../web/playback.js';
 
 test('every day of 40 years counts up by one, with the right weekday', () => {
@@ -180,4 +181,60 @@ test('only the newest seek wins', () => {
 test('every error code of the API is explained', () => {
   for (const code of ['login_refused', 'unreachable', 'lost', 'failed', 'busy', 'empty', 'paused', 'bad_request']) assert.ok(ERRORS[code], code);
   assert.equal(explain('something new').title, ERRORS.failed[0]);
+});
+
+const job = more => ({ camera: 1, from: 100, to: 160, state: 'queued', error: null, retry_in: null, needs_attention: false, files: [], ...more });
+
+test('every state of a save is put in words, and only one is called saved', () => {
+  const says = more => S.describe(job(more));
+  assert.equal(says({}).label, 'Waiting');
+  assert.match(says({ error: 'growing' }).detail, /until the recording has ended/i);
+  for (const state of ['fetching', 'uploading']) assert.equal(says({ state }).label, 'Sending');
+  assert.equal(says({ state: 'saved', files: ['a'] }).label, 'Saved');
+  assert.equal(says({ state: 'saved', files: ['a', 'b'] }).detail, 'In 2 parts.');
+  assert.equal(says({ state: 'retrying', error: 'network', retry_in: 240 }).label, 'Trying again in 4 min');
+  assert.equal(says({ state: 'retrying', error: 'network', retry_in: 5 }).label, 'Trying again shortly');
+  assert.equal(says({ state: 'retrying', error: 'network', retry_in: 3600 }).label, 'Trying again in an hour');
+  assert.match(says({ state: 'retrying', error: 'network', retry_in: 9, needs_attention: true }).detail, /more than a day/);
+  assert.equal(says({ state: 'paused', error: 'signed_out' }).label, 'Waiting for Proton Drive');
+  assert.match(says({ state: 'paused', error: 'full', retry_in: 3600 }).detail, /full/);
+  assert.match(says({ state: 'failed', error: 'gone' }).detail, /no longer has/);
+  assert.match(says({ state: 'cancelled', error: 'unknown' }).detail, /may have reached/);
+  assert.equal(says({ state: 'cancelled' }).detail, '');
+  // An error that this page has never heard of.
+  assert.equal(says({ state: 'retrying', error: 'new', retry_in: 60 }).detail, '');
+  for (const state of ['queued', 'fetching', 'uploading', 'retrying', 'paused', 'failed', 'cancelled']) {
+    assert.doesNotMatch(says({ state }).label, /^saved/i);
+    assert.notEqual(says({ state }).look, 'saved');
+  }
+});
+
+test('a recording shows its own save, or that of a part', () => {
+  const recording = { cam: 1, start: 100, end: 160 };
+  const label = jobs => S.summary(recording, jobs)?.label;
+  assert.equal(label([]), undefined);
+  assert.equal(label([job({ camera: 2 }), job({ from: 160, to: 200 }), job({ state: 'cancelled' })]), undefined);
+  assert.equal(label([job({ state: 'saved', files: ['a'] })]), 'Saved');
+  assert.equal(label([job({ to: 130, state: 'saved', files: ['a'] })]), 'Part saved');
+  assert.equal(label([job({ to: 130 })]), 'Part: waiting');
+  assert.equal(label([job({ state: 'saved', files: ['a'] }), job({ to: 130 })]), 'Saved');
+});
+
+test('the part to save keeps within the recording, and from 1 s to 15 min', () => {
+  for (const total of [1, 2, 60, 900, 901, 7200]) {
+    let part = { from: 0, to: Math.min(total, S.LONGEST) };
+    for (let i = 0; i < 400; i++) {
+      const value = (i * 7919) % (total + 40) - 20;
+      part = S.trimTo(part, i % 3 ? 'to' : 'from', value, total);
+      const long = part.to - part.from;
+      assert.ok(part.from >= 0 && part.to <= total && long >= 1 && long <= S.LONGEST, `${JSON.stringify(part)} of ${total}`);
+    }
+  }
+  assert.deepEqual(S.trimTo({ from: 0, to: 900 }, 'to', 1000, 7200), { from: 100, to: 1000 });
+  assert.deepEqual(S.trimTo({ from: 10, to: 20 }, 'from', 30, 60), { from: 30, to: 31 });
+});
+
+test('each state of Proton says what to do about it', () => {
+  for (const state of ['signed_out', 'unreachable', 'not_set_up']) assert.ok(S.connection(state).steps.length);
+  for (const state of ['connected', 'checking', undefined]) assert.ok(S.connection(state).ok);
 });

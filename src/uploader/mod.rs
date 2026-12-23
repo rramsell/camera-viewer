@@ -314,6 +314,9 @@ pub async fn run() -> Result<(), String> {
     prepare_store()
         .await
         .map_err(|e| format!("could not prepare the store for the Proton session: {e}"))?;
+    if let Ok(cache) = std::env::var("PROTON_DRIVE_CACHE_DIR") {
+        std::fs::create_dir_all(&cache).map_err(|e| format!("{cache}: {e}"))?;
+    }
     let spool = std::env::var("SPOOL_DIR").unwrap_or_else(|_| "/spool".into());
     let cli = Cli {
         program: "proton-drive".into(),

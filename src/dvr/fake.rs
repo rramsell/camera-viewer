@@ -122,11 +122,11 @@ pub fn quick() -> Timing {
 
 impl Fake {
     pub async fn start() -> Arc<Self> {
-        Self::start_on(0).await
+        Self::start_on("127.0.0.1:0").await
     }
 
-    pub async fn start_on(port: u16) -> Arc<Self> {
-        let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    pub async fn start_on(address: &str) -> Arc<Self> {
+        let listener = TcpListener::bind(address).await.unwrap();
         let fake = Arc::new(Fake {
             port: listener.local_addr().unwrap().port(),
             script: Mutex::new(Script {

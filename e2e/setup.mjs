@@ -42,8 +42,9 @@ function draw(cam, [sky, ground, wall, door, mover]) {
 export default function setup() {
   mkdirSync(media, { recursive: true });
   for (const [cam, colours] of Object.entries(scenes)) draw(Number(cam), colours);
+  execFileSync('cargo', ['build', '--quiet', '--example', 'fake_proton'], { cwd: path.dirname(here), stdio: 'inherit' });
   const out = execFileSync('cargo', ['test', '--no-run', '--message-format=json'],
     { cwd: path.dirname(here), maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).toString();
   const built = out.split('\n').filter(l => l.includes('"executable":"')).map(l => JSON.parse(l));
-  process.env.E2E_SERVER = built.at(-1).executable;
+  process.env.E2E_SERVER = built.find(b => b.target.name === 'camera-viewer' && b.profile.test).executable;
 }

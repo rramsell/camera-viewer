@@ -4,6 +4,7 @@
 
 import { $, canPlay, checkSignedIn, dropVideo, explainInto, el, openVideo, report, setIcon, setText, signedOut, socketUrl, toggleFull } from './dom.js';
 import { LatestSeek, Times, credit, isBuffered } from './playback.js';
+import { createSaver } from './trim.js';
 import { dateAt, format, parse, position, shortDate, shownClock } from './time.js';
 
 /** How long a paused player keeps its connection. */
@@ -12,12 +13,17 @@ const HIDE_CONTROLS_AFTER = 3000;
 const MAX_RECONNECTS = 3;
 
 /** `onMove` gets the DVR time on the screen, `onClose` and `onStep` the buttons. */
-export function createPlayer({ onClose, onStep, onMove }) {
+export function createPlayer(saves, { onClose, onStep, onMove }) {
   const player = $('player'), screen = $('player-screen'), veil = $('player-veil'), scrub = $('scrub'), still = $('still');
   let rec = null, place = 0, playing = false, finished = false, speed = 1;
   let run = null, moving = false, dragging = false, reconnects = 0;
   let parkTimer, reconnectTimer, idleTimer, spinnerTimer, resume = false, problem = null;
   const seek = new LatestSeek(open);
+  const saver = createSaver(saves, {
+    preview: at => seekTo(Math.min(at, rec.end - 1)),
+    // What is being chosen should stand still.
+    onTrim: on => { if (on && playing) pause(); player.classList.toggle('trimming', on); wakeControls(); },
+  });
 
   function show() {
     const at = finished ? rec.end : Math.min(place, rec.end);
@@ -30,6 +36,7 @@ export function createPlayer({ onClose, onStep, onMove }) {
     setIcon($('play'), playing ? 'pause' : 'play');
     $('play').setAttribute('aria-label', playing ? 'Pause' : 'Play');
     player.dataset.state = problem ? 'problem' : playing ? 'playing' : finished ? 'finished' : 'paused';
+    saver.place = at;
     onMove(at);
   }
 
@@ -223,7 +230,7 @@ export function createPlayer({ onClose, onStep, onMove }) {
     player.classList.remove('idle');
     clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {
-      if (playing && !dragging && !player.querySelector('.controls :focus-visible')) player.classList.add('idle');
+      if (playing && !dragging && !saver.trimming && !player.querySelector('.controls :focus-visible')) player.classList.add('idle');
     }, HIDE_CONTROLS_AFTER);
   }
 
@@ -281,12 +288,14 @@ export function createPlayer({ onClose, onStep, onMove }) {
       setText($('player-name'), rec.name);
       setText($('total'), position(rec.end - rec.start));
       player.hidden = false;
+      saver.load(rec);
       wakeControls();
       seek.now(at);
     },
     close() {
       seek.cancel();
       drop();
+      saver.close();
       rec = problem = null;
       resume = playing = moving = dragging = false;
       veil.replaceChildren();
@@ -320,6 +329,7 @@ export function createPlayer({ onClose, onStep, onMove }) {
       else if (e.key === 'n' && !$('next').disabled) onStep(1);
       else if (e.key === 'p' && !$('previous').disabled) onStep(-1);
       else if (e.key === 'f') full();
+      else if (e.key === 'Escape' && saver.trimming) saver.stop();
       else if (e.key === 'Escape' && !document.fullscreenElement) onClose();
       else return false;
       return true;

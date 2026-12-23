@@ -3,9 +3,9 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { media } from './setup.mjs';
 
-export async function startServer(names) {
+export async function startServer(names, uploader = true) {
   const child = spawn(process.env.E2E_SERVER, ['e2e_server', '--ignored', '--nocapture', '--exact', 'e2e::e2e_server'], {
-    env: { ...process.env, E2E_MEDIA: media, E2E_NAMES: names },
+    env: { ...process.env, E2E_MEDIA: media, E2E_NAMES: names, ...(uploader ? {} : { E2E_NO_UPLOADER: '1' }) },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   const gone = new Promise(resolve => child.once('exit', resolve));

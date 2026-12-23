@@ -151,7 +151,7 @@ main { padding: var(--top) var(--right) calc(var(--bar) + var(--bottom)) var(--l
 .timeline { display: flex; align-items: center; gap: 4px; background: var(--surface); border-radius: var(--radius); padding: 6px 4px 6px 0; }
 .track { flex: 1; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; border-radius: var(--radius); outline-offset: -2px; }
 #marks { position: relative; height: 72px; margin: 0 22px; }
-.hour { position: absolute; top: 2px; transform: translateX(-50%); font-size: 12px; font-weight: 500; color: var(--quiet); font-variant-numeric: tabular-nums; }
+.hour { white-space: nowrap; position: absolute; top: 2px; transform: translateX(-50%); font-size: 12px; font-weight: 500; color: var(--quiet); font-variant-numeric: tabular-nums; }
 .mark { position: absolute; top: 24px; height: 44px; border-radius: 10px; outline-offset: -2px; }
 .mark i { position: absolute; top: 10px; height: 24px; border-radius: 1.5px; background: var(--accent); }
 .mark .on { background: var(--text); }
@@ -164,6 +164,10 @@ main { padding: var(--top) var(--right) calc(var(--bar) + var(--bottom)) var(--l
 .recording { width: 100%; min-height: 52px; padding: 0 8px; border-radius: 10px; display: flex; align-items: center; gap: 14px; text-align: left; }
 .recording time { min-width: 6.3em; font-weight: 600; font-variant-numeric: tabular-nums; }
 .recording .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--quiet); }
+small { display: block; font-size: var(--small); font-weight: 500; color: var(--quiet); }
+[data-look=trouble] { --look: var(--bad); }
+[data-look=saved], [data-look=sending], [data-look=waiting] { --look: var(--accent); }
+.name > small { overflow: hidden; text-overflow: ellipsis; color: var(--look); }
 .recording[aria-current] { background: var(--tint); }
 .recording[aria-current] time, .recording[aria-current] .name { color: var(--accent); }
 .skeleton { height: 44px; margin: 0 8px 8px; border-radius: 10px; background: var(--raised); animation: breathe 1.4s ease-in-out infinite alternate; }
@@ -190,6 +194,33 @@ main { padding: var(--top) var(--right) calc(var(--bar) + var(--bottom)) var(--l
 .scrub input::-moz-range-thumb { width: 18px; height: 18px; border: 0; border-radius: 50%; background: var(--accent); }
 .ends { display: flex; justify-content: space-between; margin-top: -10px; font-size: var(--small); color: var(--quiet); font-variant-numeric: tabular-nums; }
 .buttons { display: flex; align-items: center; justify-content: space-between; max-width: 420px; margin: 4px auto 0; }
+.foot { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 12px; }
+.foot .buttons { grid-column: 1 / -1; width: 100%; }
+.savestate { font-size: var(--small); font-weight: 500; color: var(--quiet); }
+.savestate[data-look=trouble] { color: var(--bad); }
+.saveactions, .trimactions { display: flex; gap: 8px; justify-content: flex-end; padding: 8px 0; }
+.saveactions { grid-column: 2; }
+.saveactions .button { display: flex; align-items: center; gap: 8px; padding: 0 16px 0 12px; }
+.saveactions svg { width: 22px; height: 22px; }
+#save { background: var(--accent); color: var(--on-accent); min-width: 104px; }
+#save[aria-disabled=true] { background: var(--tint); color: var(--accent); cursor: default; filter: none; }
+.trimtrack { position: relative; height: 56px; margin-top: 8px; border-radius: 10px; }
+.trimtrack::before, .trimtrack::after { content: ""; position: absolute; border-radius: 8px; inset: 8px 0; background: var(--raised); }
+/* Between the outer edges of the two handles, each 22 px wide. */
+.trimtrack::after { inset-inline: calc(var(--from) * (100% - 44px)) calc((1 - var(--to)) * (100% - 44px)); background: var(--tint); box-shadow: inset 0 0 0 3px var(--accent); }
+.trimtrack input { -webkit-appearance: none; appearance: none; position: absolute; z-index: 1; top: 0; height: 56px; margin: 0; background: none; pointer-events: none; touch-action: none; width: calc(100% - 22px); }
+#trim-from { left: 0; }
+#trim-to { right: 0; }
+.trimtrack input:focus-visible { outline: none; }
+.trimtrack input::-webkit-slider-runnable-track { height: 56px; background: none; }
+.trimtrack input::-moz-range-track { height: 56px; background: none; }
+.trimtrack input::-webkit-slider-thumb { -webkit-appearance: none; pointer-events: auto; cursor: ew-resize; width: 22px; height: 40px; margin-top: 8px; border-radius: 8px; background: linear-gradient(var(--on-accent) 0 0) center / 2px 16px no-repeat var(--accent); }
+.trimtrack input::-moz-range-thumb { pointer-events: auto; cursor: ew-resize; width: 22px; height: 40px; border: 0; border-radius: 8px; background: linear-gradient(var(--on-accent) 0 0) center / 2px 16px no-repeat var(--accent); }
+.trimtrack input:focus-visible::-webkit-slider-thumb { outline: 3px solid var(--text); outline-offset: 1px; }
+.trimtrack input:focus-visible::-moz-range-thumb { outline: 3px solid var(--text); outline-offset: 1px; }
+.trimmer .ends { margin-top: 4px; }
+.trimmer .ends b { color: var(--text); }
+.trimactions { padding: 12px 0 8px; }
 .icon.text { font-weight: 700; }
 .icon.main { width: 60px; height: 60px; background: var(--text); color: var(--bg); }
 .icon.main:hover { background: var(--text) !important; }
@@ -205,6 +236,20 @@ main { padding: var(--top) var(--right) calc(var(--bar) + var(--bottom)) var(--l
 .device > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 #devices > .skeleton { height: 64px; margin: 16px 0 0; }
 #devices > .problem { margin: 16px 0; }
+.proton, .job { display: flex; align-items: center; gap: 4px 14px; padding: 14px; }
+.proton { margin-top: 16px; background: var(--surface); border-radius: var(--radius); align-items: flex-start; }
+.proton > svg { color: var(--accent); }
+.proton:not([data-state=connected], [data-state=checking]) > svg { color: var(--bad); }
+.proton p { color: var(--quiet); font-size: var(--small); }
+.proton code { display: block; width: fit-content; margin-top: 8px; padding: 6px 12px; border-radius: 8px; background: var(--raised); font: 500 var(--small)/1.5 ui-monospace, Consolas, monospace; user-select: all; }
+.job { flex-wrap: wrap; }
+.job + .job { border-top: 1px solid var(--line); }
+.job > svg { color: var(--look, var(--quiet)); align-self: flex-start; }
+.job > div:not(.jobactions) { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.job .state { font-size: var(--small); color: var(--quiet); }
+.job .state span { color: var(--look, var(--quiet)); font-weight: 600; }
+.jobactions { display: flex; gap: 8px; margin-left: auto; }
+#saves .rows { margin-bottom: 12px; }
 .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 20px; }
 .signin { display: grid; }
 .signin main { width: min(100%, 400px); margin: auto; padding: 32px 24px; }
@@ -258,6 +303,13 @@ main { padding: var(--top) var(--right) calc(var(--bar) + var(--bottom)) var(--l
   .cameras { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
   .nothing { display: none; }
 }
+@media (min-width: 1240px) and (min-height: 501px) {
+  /* One line: how the save is going, the player's buttons, and saving. */
+  .foot { grid-template-columns: minmax(0, 1fr) minmax(300px, 340px) minmax(0, 1fr); }
+  .foot .buttons { grid-area: 1 / 2; }
+  .savestate { grid-area: 1 / 1; }
+  .saveactions { grid-area: 1 / 3; }
+}
 @media (min-width: 1000px) and (hover: hover) { .hint { display: block; margin-top: 16px; font-size: var(--small); color: var(--quiet); } }
 @media (min-width: 1000px) and (min-height: 501px) { .split { grid-template-columns: minmax(0, 1fr) 236px; } }
 
@@ -293,6 +345,15 @@ main { padding: var(--top) var(--right) calc(var(--bar) + var(--bottom)) var(--l
 .full #player .controls .icon:disabled { color: #a4a9b1; }
 .full #player .controls .icon.main { width: 48px; height: 48px; background: #fff !important; color: #000; }
 .full #player .controls .buttons { margin-top: -6px; }
+.full #player .foot { grid-template-columns: minmax(0, 1fr) minmax(250px, 340px) minmax(0, 1fr); }
+.full #player .foot .buttons { grid-area: 1 / 2; }
+.full #player .savestate { grid-area: 1 / 1; color: #dcdee2; }
+.full #player .savestate[data-look=trouble] { color: #ffb4aa; }
+.full #player .saveactions { grid-area: 1 / 3; }
+.full #player :is(#trim, #trim-cancel) { background: rgb(255 255 255 / .16); color: #fff; }
+.full #player :is(#save, #trim-save) { background: #7db4ff; color: #0b1a2e; }
+.full #player #save[aria-disabled=true] { background: #1c2b40; color: #7db4ff; }
+.full #player .trimmer { --accent: #7db4ff; --on-accent: #0b1a2e; --tint: #1c2b40; --raised: rgb(255 255 255 / .25); --text: #fff; }
 .full #player.idle .controls { opacity: 0; visibility: hidden; }
 .full #player.idle { cursor: none; }
 @media (min-width: 560px) and (max-height: 500px) and (orientation: landscape) {
@@ -307,8 +368,21 @@ main { padding: var(--top) var(--right) calc(var(--bar) + var(--bottom)) var(--l
   .watching #player .controls .icon:disabled { color: #a4a9b1; }
   .watching #player .controls .icon.main { width: 48px; height: 48px; background: #fff !important; color: #000; }
   .watching #player .controls .buttons { margin-top: -6px; }
+  .watching #player .foot { grid-template-columns: minmax(0, 1fr) minmax(250px, 340px) minmax(0, 1fr); }
+  .watching #player .foot .buttons { grid-area: 1 / 2; }
+  .watching #player .savestate { grid-area: 1 / 1; color: #dcdee2; }
+  .watching #player .savestate[data-look=trouble] { color: #ffb4aa; }
+  .watching #player .saveactions { grid-area: 1 / 3; }
+  .watching #player :is(#trim, #trim-cancel) { background: rgb(255 255 255 / .16); color: #fff; }
+  .watching #player :is(#save, #trim-save) { background: #7db4ff; color: #0b1a2e; }
+  .watching #player #save[aria-disabled=true] { background: #1c2b40; color: #7db4ff; }
+  .watching #player .trimmer { --accent: #7db4ff; --on-accent: #0b1a2e; --tint: #1c2b40; --raised: rgb(255 255 255 / .25); --text: #fff; }
   .watching #player.idle .controls { opacity: 0; visibility: hidden; }
   .watching #player.idle { cursor: none; }
+}
+
+@media (max-width: 799px) and (max-height: 500px) and (orientation: landscape) {
+  #trim { font-size: 0; padding: 0 12px; }
 }
 
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { transition: none !important; animation-duration: 3s !important; } }

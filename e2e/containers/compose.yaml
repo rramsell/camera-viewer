@@ -1,0 +1,24 @@
+# Laid over the real compose.yaml, so that everything not named here is as it will run:
+# other names, a port of its own, invented settings, and no real .env.
+services:
+  viewer:
+    image: cv-test-viewer
+    container_name: cv-test-viewer
+    env_file: !reset []
+    environment:
+      DVR_HOST: dvr
+      DVR_USER: viewer
+      DVR_PASS: invented-password
+      UI_PASSWORD: ${TEST_UI_PASSWORD}
+      CAMERAS: "1,2"
+      NAMES: "1=Front door"
+      UPLOADER_TOKEN: ${UPLOADER_TOKEN}
+    ports: !override ["127.0.0.1:0:47654"]
+    restart: !reset null
+  uploader:
+    image: cv-test-uploader-fake
+    container_name: cv-test-uploader
+    restart: !reset null
+  dvr:
+    image: cv-test-dvr
+    init: true

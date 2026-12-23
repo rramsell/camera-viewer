@@ -5,13 +5,14 @@
 
 import { $, el, explainInto, getJson, setText } from './dom.js';
 import { createPlayer } from './player.js';
+import { summary } from './saving.js';
 import { dayView, latestDay, merge, weeks } from './calendar.js';
 import { TARGET, clampScale, fit, labelStep, layout, zoomInto } from './timeline.js';
 import { WEEKDAYS, addMonths, format, hourLabel, length, longDate, monthTitle, parse, shownClock, startOfDay, today } from './time.js';
 
 const LOOKS = { yes: 'recordings', no: 'no recordings', future: 'not yet', loading: 'still loading', failed: 'couldn’t be loaded' };
 
-export function createRecordings({ cameras }, router) {
+export function createRecordings({ cameras }, router, saves) {
   const names = new Map(cameras.map(c => [c.id, c.name]));
   let active = false, date = null, cam = null, playKey = null;
   let month = null, known = {}, pending = true, monthError = null, monthTimer = null, monthLoad = null;
@@ -20,7 +21,7 @@ export function createRecordings({ cameras }, router) {
 
   const cams = () => (cam ? [cam] : cameras.map(c => c.id));
   const calendarOptions = () => ({ known, cams: cams(), today: today(), pending });
-  const player = createPlayer({ onClose: closePlayer, onStep: step, onMove: movePlayhead });
+  const player = createPlayer(saves, { onClose: closePlayer, onStep: step, onMove: movePlayhead });
 
   function address(changes) {
     const now = { date, cam, play: playKey, ...changes }, query = new URLSearchParams();
@@ -141,9 +142,12 @@ export function createRecordings({ cameras }, router) {
   const shown = () => day?.list.filter(r => !cam || r.cam === cam) ?? [];
   const keyOf = r => `${r.cam}@${format(r.start)}`;
 
+  let noneThisMonth = false;
   function showDay(noneInMonth = false) {
+    noneThisMonth = noneInMonth;
     const list = shown(), failed = day?.failed.filter(c => !cam || c.id === cam) ?? [];
-    const state = JSON.stringify([date, cam, playKey, list, failed, dayError, !day, noneInMonth]);
+    const saved = list.map(r => summary(r, saves.jobs));
+    const state = JSON.stringify([date, cam, playKey, list, saved, failed, dayError, !day, noneInMonth]);
     if (state === dayShown) return;
     dayShown = state;
     const loading = !day && !dayError && !noneInMonth;
@@ -167,15 +171,17 @@ export function createRecordings({ cameras }, router) {
     $('day-notes').replaceChildren(...notes);
 
     const focused = document.activeElement?.dataset?.key;
-    $('list').replaceChildren(...loading ? [1, 2, 3, 4].map(() => el('li', { className: 'skeleton' })) : list.map(r => {
-      const key = keyOf(r);
+    $('list').replaceChildren(...loading ? [1, 2, 3, 4].map(() => el('li', { className: 'skeleton' })) : list.map((r, i) => {
+      const key = keyOf(r), said = saved[i];
       return el('li', {}, el('button', { className: 'recording', data: { key }, aria: { current: key === playKey ? 'true' : undefined }, on: { click: () => openPlayer(r) } },
-        el('time', { textContent: shownClock(r.start) }), el('span', { className: 'name', textContent: r.name }), el('span', { className: 'quiet', textContent: length(r.end - r.start) })));
+        el('time', { textContent: shownClock(r.start) }), el('span', { className: 'name', textContent: r.name }, said && el('small', { textContent: said.label, data: { look: said.look } })), el('span', { className: 'quiet', textContent: length(r.end - r.start) })));
     }));
     if (focused) $('list').querySelector(`[data-key="${focused}"]`)?.focus({ preventScroll: true });
     showTimeline();
     showNeighbours();
   }
+
+  saves.onChange(() => { if (active) showDay(noneThisMonth); });
 
   function reloadDay() { dayError = null; if (day) day.failed = []; showDay(); loadDay(); }
 
@@ -360,6 +366,7 @@ export function createRecordings({ cameras }, router) {
   return {
     enter(query) {
       active = true;
+      saves.start();
       dayShown = '';
       date = null;
       month = (/^20\d\d-(0[1-9]|1[0-2])-\d\d$/.test(query.get('date') ?? '') ? query.get('date') : today()).slice(0, 7);
@@ -370,14 +377,15 @@ export function createRecordings({ cameras }, router) {
     update,
     leave() {
       active = false;
+      saves.stop();
       stopLoading();
       playKey = null;
       syncPlayer();
       day = null;
     },
-    sleep() { remember(); player.sleep(); stopLoading(); },
-    wake() { sessionStorage.removeItem('left'); loadMonth(); loadDay(); player.wake(); },
-    online() { loadMonth(); loadDay(); player.online(); },
+    sleep() { remember(); player.sleep(); saves.stop(); stopLoading(); },
+    wake() { sessionStorage.removeItem('left'); saves.start(); loadMonth(); loadDay(); player.wake(); },
+    online() { saves.start(); loadMonth(); loadDay(); player.online(); },
     key: e => player.key(e),
   };
 }

@@ -1,4 +1,4 @@
-# Recordings API
+# API
 
 Everything needs the sign-in cookie; without it the answer is 401. Answers are never
 cached (`Cache-Control: no-store`). Unknown or malformed parameters give 400. Times are
@@ -17,6 +17,8 @@ Error codes, wherever an `error` or `code` appears:
 | `empty`         | Playback only: the range has no video                                |
 | `paused`        | Playback only: no credit for 11 minutes                              |
 | `bad_request`   | Playback only: the page sent a message that is not listed below      |
+
+Saves have codes of their own, listed with them.
 
 ## `GET /api/recordings/days?month=YYYY-MM`
 
@@ -93,6 +95,50 @@ The server starts with a credit of 10 s. Send `until = currentTime + 25` about o
 second. While paused, just stop raising it: video resumes without a gap for up to
 11 minutes. After 60 s the place is given to anyone who wants it, so resuming later than
 that can fail with `busy`. A page that takes no data for 10 s although it has credit is dropped.
+
+## `GET /api/saves`
+
+```json
+{
+  "proton": "connected",
+  "saves": [
+    {
+      "id": "3f1c09ab", "camera": 1,
+      "start": "2026-12-10T08:00:00", "end": "2026-12-10T08:01:00",
+      "state": "retrying", "error": "network", "retry_in": 42,
+      "needs_attention": false, "created": 1781000000, "updated": 1781000060,
+      "files": []
+    }
+  ]
+}
+```
+
+- `proton`: `connected`, `signed_out`, `trouble` (Proton can't be reached), `unreachable`
+  (the uploader isn't running), `not_set_up` (no `UPLOADER_TOKEN`) or `checking`.
+- `state`: `queued`, `fetching`, `uploading`, `saved`, `retrying`, `paused` (waiting for
+  Proton), `failed` or `cancelled`. Only `saved` means that there is a second copy.
+- `retry_in` is in seconds, or `null` if it is not waiting for a time. `needs_attention`
+  means that it has not worked for a day.
+- `files` are the names of the parts that Proton lists so far.
+- `error`: `login_refused`, `dvr_unreachable`, `dvr_lost`, `dvr_failed`, `dvr_busy`,
+  `growing` (still being recorded), `short` (the DVR sent less than asked for), `gone` (the
+  DVR no longer has it), `uploader` (it isn't answering), `busy`, `processing`, `signed_out`,
+  `full`, `rate_limited`, `network`, `timeout`, `mismatch` (listed at the wrong size) or
+  `unknown`. On a cancelled save, `unknown` means that it may still have reached Proton.
+
+## `POST /api/saves`
+
+JSON: `{"camera": 1, "start": TIME, "end": TIME}`, at most 15 minutes and within one
+recording that the DVR lists. Answers with the job as above. Asking for the same range
+again gives the same job, or revives it if it failed or was cancelled.
+
+Refused with `{"error": CODE}`: 400 `bad_request`, 409 `not_listed`, 429 `queue_full` (100 are
+unfinished), 503 `not_set_up`, or 502 with one of the DVR's codes from the first table.
+
+## `POST /api/saves/{id}/retry` and `POST /api/saves/{id}/cancel`
+
+Tries again at once, or gives up. Both answer with the job. Cancelling deletes nothing
+from Proton Drive.
 
 ## `GET /api/devices`
 

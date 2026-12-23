@@ -18,32 +18,47 @@ impl Drive {
     fn open() -> Self {
         let dir = std::env::var_os("PROTON_DRIVE_CACHE_DIR").expect("a cache folder is set");
         let path = Path::new(&dir).join("fake.json");
-        let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".into());
-        let state = serde_json::from_str(&text).expect("valid state");
+        let state = Value::Null;
         Drive { path, state }
     }
 
-    fn save(&self) {
+    /// Changes the newest state. Others may do so too, such as the test, so each waits
+    /// for its turn. Whoever died in theirs is not waited for long.
+    fn change<T>(&mut self, change: impl FnOnce(&mut Value) -> T) -> T {
+        let lock = self.path.with_extension("lock");
+        for _ in 0..200 {
+            if std::fs::create_dir(&lock).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let text = std::fs::read_to_string(&self.path).unwrap_or_else(|_| "{}".into());
+        self.state = serde_json::from_str(&text).expect("valid state");
+        let result = change(&mut self.state);
         let tmp = self.path.with_extension(format!("{}", std::process::id()));
         std::fs::write(&tmp, self.state.to_string()).unwrap();
         std::fs::rename(&tmp, &self.path).unwrap();
+        let _ = std::fs::remove_dir(&lock);
+        result
     }
 
     fn push(&mut self, list: &str, item: Value) {
-        if !self.state[list].is_array() {
-            self.state[list] = json!([]);
-        }
-        self.state[list].as_array_mut().unwrap().push(item);
-        self.save();
+        self.change(|state| {
+            if !state[list].is_array() {
+                state[list] = json!([]);
+            }
+            state[list].as_array_mut().unwrap().push(item);
+        });
     }
 
     /// How to behave this time.
     fn next_behaviour(&mut self) -> String {
-        let list = self.state["uploads"].as_array_mut();
-        let next = list.filter(|l| !l.is_empty()).map(|l| l.remove(0));
-        self.save();
-        next.and_then(|v| Some(v.as_str()?.to_string()))
-            .unwrap_or_default()
+        self.change(|state| {
+            let list = state["uploads"].as_array_mut();
+            let next = list.filter(|l| !l.is_empty()).map(|l| l.remove(0));
+            next.and_then(|v| Some(v.as_str()?.to_string()))
+                .unwrap_or_default()
+        })
     }
 }
 
@@ -81,8 +96,7 @@ fn upload(drive: &mut Drive, file: &str) {
             Some("TypeError: undefined is not an object, see https://example.invalid/#secret")
         }
         "signed_out" => {
-            drive.state["signed_out"] = json!(true);
-            drive.save();
+            drive.change(|state| state["signed_out"] = json!(true));
             fail("You need to login first")
         }
         "hang" => {
@@ -117,8 +131,8 @@ fn upload(drive: &mut Drive, file: &str) {
     // The number of pictures is in the third field of this box.
     let count = find(b"stsz").map(|at| data[at + 12..at + 16].try_into().unwrap());
     let frames = count.map(u32::from_be_bytes);
-    drive.state["files"][name] = json!({"size": size, "sha1": sha1, "frames": frames});
-    drive.save();
+    let file = json!({"size": size, "sha1": sha1, "frames": frames});
+    drive.change(|state| state["files"][name] = file);
     if behaviour == "crash_after" {
         std::process::abort();
     }
@@ -155,8 +169,7 @@ fn main() {
             if has_folder {
                 fail("A file or folder with that name already exists");
             }
-            drive.state["folder"] = json!(true);
-            drive.save();
+            drive.change(|state| state["folder"] = json!(true));
             node("folder", FOLDER, None);
         }
         ["filesystem", "upload", "--json", "--skip-thumbnails", "--file-conflict-strategy", "skip", file, "/my-files/security_camera_footage"] =>

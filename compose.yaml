@@ -1,6 +1,8 @@
 services:
   viewer:
-    build: .
+    build:
+      context: .
+      target: viewer
     image: camera-viewer
     container_name: camera-viewer
     env_file:
@@ -11,12 +13,42 @@ services:
       - "127.0.0.1:47654:47654"
     volumes:
       - data:/data
+    networks: [default, uploads]
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     mem_limit: 1g
     pids_limit: 400
+
+  # Sends saved recordings to Proton Drive. Does nothing until `just setup` has made a
+  # token and `just proton-login` has signed it in.
+  uploader:
+    build:
+      context: .
+      target: uploader
+    image: camera-viewer-uploader
+    container_name: camera-viewer-uploader
+    # Only this, never the whole .env: it has no use for the other passwords.
+    environment:
+      UPLOADER_TOKEN: ${UPLOADER_TOKEN:-}
+    volumes:
+      - proton:/session
+    # Video exists only here, in memory.
+    tmpfs:
+      - /spool:size=300m,mode=0700,uid=10001,gid=10001,noexec,nosuid,nodev
+      - /tmp:size=64m,mode=1777,noexec,nosuid,nodev
+    networks: [uploads, proton]
+    restart: unless-stopped
+    # Reaps the helpers that gpg leaves behind.
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    # The same as mem_limit, so that no video is ever swapped to disk.
+    memswap_limit: 1g
+    pids_limit: 200
 
   setup:
     image: camera-viewer
@@ -37,3 +69,12 @@ services:
 
 volumes:
   data:
+  # The Proton session and the key that locks it.
+  proton:
+
+networks:
+  # Between the viewer and the uploader only.
+  uploads:
+    internal: true
+  # The uploader's way out to Proton.
+  proton:

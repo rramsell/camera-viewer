@@ -49,8 +49,10 @@ const SIGNED_OUT: Duration = Duration::from_secs(60);
 const FULL: Duration = Duration::from_secs(3600);
 /// A job that has failed for this long may need someone to look at it.
 const ATTENTION: u64 = 24 * 3600;
-/// The state of Proton shown to people is refreshed when older than this.
+/// The state of Proton shown to people is refreshed when older than this, sooner if
+/// something is wrong with it, since somebody may be putting it right.
 const PROTON_AGE: Duration = Duration::from_secs(60);
+const TROUBLE_AGE: Duration = Duration::from_secs(8);
 
 /// News of the job being worked on.
 enum Report {
@@ -328,7 +330,11 @@ impl Saves {
 
     fn view(self: &Arc<Self>) -> SavesReply {
         let mut queue = self.lock();
-        let old = queue.proton_at.is_none_or(|at| at.elapsed() > PROTON_AGE);
+        let trusted = match queue.proton {
+            Proton::Connected => PROTON_AGE,
+            _ => TROUBLE_AGE,
+        };
+        let old = queue.proton_at.is_none_or(|at| at.elapsed() > trusted);
         if self.courier.is_some() && old && !queue.asking && queue.working.is_none() {
             queue.asking = true;
             tokio::spawn(self.clone().ask_proton());

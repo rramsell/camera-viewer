@@ -167,6 +167,9 @@ Skip payloads that do not begin with an Annex B start code.
 - **Not reading for a long time is harmless.** With three playbacks paused for 45, 120 and
   280 s, each carried on at the very next frame and ended normally. Longer was not tried.
 - Two logins with the same user at once work.
+- In 12 playbacks of whole recordings and parts of them, 1 to 80 s long, the first frame
+  was 0.22 to 0.34 s after the start asked for, the last one 0.94 to 0.99 s *after* the end
+  asked for, and no gap was over 100 ms. A save checks what it got against this.
 
 **Still unknown**: how many logins or playbacks are allowed beyond those, and whether a
 recording still being written is listed and can be played.

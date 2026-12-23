@@ -38,6 +38,9 @@
   <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5.5 12h13"/></symbol>
   <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 18h2"/></symbol>
   <symbol id="i-computer" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="11.5" rx="2"/><path d="M8.5 20h7M12 16.5V20"/></symbol>
+  <symbol id="i-save" viewBox="0 0 24 24"><path d="M7.4 18.5A4.4 4.4 0 0 1 6.9 9.8a5.6 5.6 0 0 1 10.8 1.1 3.9 3.9 0 0 1-.5 7.6"/><path d="M12 19.8v-7.3M9.3 14.9l2.7-2.7 2.7 2.7"/></symbol>
+  <symbol id="i-saved" viewBox="0 0 24 24"><path d="M7.4 18.5A4.4 4.4 0 0 1 6.9 9.8a5.6 5.6 0 0 1 10.8 1.1 3.9 3.9 0 0 1-.4 7.6H7.4Z"/><path d="m9.4 13.7 2 2 3.5-3.7"/></symbol>
+  <symbol id="i-trim" viewBox="0 0 24 24"><circle cx="6.5" cy="6.8" r="2.6"/><circle cx="6.5" cy="17.2" r="2.6"/><path d="M8.7 8.2 20 16.8M8.7 15.8 20 7.2"/></symbol>
   <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.8v5M12 16h.01"/></symbol>
 </svg>
 
@@ -98,10 +101,11 @@
             </div>
             <button class="icon" id="player-close" aria-label="Close the player" title="Close"><svg><use href="#i-close"/></svg></button>
           </div>
-          <div class="scrub">
+          <div class="scrub" id="scrubber">
             <input type="range" id="scrub" min="0" step="1" value="0" aria-label="Position">
             <div class="ends"><span id="elapsed"></span><span id="total"></span></div>
           </div>
+          <div class="foot" id="foot">
           <div class="buttons">
             <button class="icon text" id="speed" aria-label="Speed" title="Speed">1×</button>
             <button class="icon" id="previous" title="Previous recording (P)"><svg><use href="#i-previous"/></svg></button>
@@ -109,6 +113,23 @@
             <button class="icon main" id="play" title="Play or pause (K)"><svg><use href="#i-play"/></svg></button>
             <button class="icon" id="next" title="Next recording (N)"><svg><use href="#i-next"/></svg></button>
             <button class="icon" id="player-full" aria-label="Full screen" title="Full screen (F)"><svg><use href="#i-full"/></svg></button>
+          </div>
+          <p class="savestate" id="save-state" role="status"></p>
+          <div class="saveactions">
+            <button class="button" id="trim"><svg><use href="#i-trim"/></svg>Trim</button>
+            <button class="button" id="save"><svg><use href="#i-save"/></svg><span>Save</span></button>
+          </div>
+          </div>
+          <div class="trimmer" id="trimmer" role="group" aria-label="Part to save" hidden>
+            <div class="trimtrack" id="trim-track">
+              <input type="range" id="trim-from" min="0" step="1" aria-label="Start">
+              <input type="range" id="trim-to" min="0" step="1" aria-label="End">
+            </div>
+            <div class="ends"><span id="trim-start"></span><b id="trim-length" role="status"></b><span id="trim-end"></span></div>
+            <div class="trimactions">
+              <button class="button" id="trim-cancel">Cancel</button>
+              <button class="button primary" id="trim-save">Save this part</button>
+            </div>
           </div>
         </div>
       </div>
@@ -145,6 +166,10 @@
 
   <section class="view page" id="admin" aria-label="Admin" hidden>
     <h1>Admin</h1>
+    <h2>Saves</h2>
+    <p class="quiet">Until a recording says Saved, the only copy is on the recorder, which deletes its oldest recordings to make room.</p>
+    <div id="proton"></div>
+    <div id="saves"></div>
     <h2>Signed-in devices</h2>
     <p class="quiet">Trusted devices stay signed in. Remove any that you don’t recognise or no longer use. They will need the password again.</p>
     <div id="devices"></div>

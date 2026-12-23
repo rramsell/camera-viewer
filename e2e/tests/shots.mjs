@@ -89,3 +89,58 @@ test('admin', async ({ page, open, browser, server }, info) => {
   await expect(page.locator('.device')).toHaveCount(2);
   await shot(page, info, 'admin');
 });
+
+test('saving', async ({ page, open, server }, info) => {
+  await server.tell({ uploads: ['', 'network'] });
+  await open(PLAY);
+  await playing(page);
+  await page.click('#save');
+  await expect(page.locator('#toast')).toHaveClass(/show/);
+  await page.waitForTimeout(250);
+  await shot(page, info, 'save-toast');
+  await expect(page.locator('#save')).toHaveText('Saved', { timeout: 20_000 });
+  await page.mouse.move(100, 100); // Brings back controls that cover the video.
+  await page.click('#next');
+  await playing(page);
+  await page.click('#save');
+  await expect(page.locator('#save-state')).toContainText('Trying again', { timeout: 20_000 });
+  await page.waitForTimeout(4000);
+  await page.mouse.move(120, 100);
+  await page.waitForTimeout(400);
+  await shot(page, info, 'save-retrying');
+  await page.click('#trim');
+  await page.locator('#trim-from').fill('6');
+  await page.locator('#trim-to').fill('15');
+  await page.waitForTimeout(700);
+  await shot(page, info, 'trim');
+  await page.click('#trim-cancel');
+  await page.click('#player-full');
+  await page.click('#trim');
+  await page.waitForTimeout(500);
+  await shot(page, info, 'trim-full');
+  await page.evaluate(() => document.exitFullscreen());
+  await page.goto(`${server.url}/admin`);
+  await expect(page.locator('.job')).toHaveCount(2);
+  await shot(page, info, 'admin-saves');
+  await page.screenshot({ path: `screenshots/${info.project.name}/admin-saves-whole.png`, fullPage: true });
+});
+
+test('signed out of Proton', async ({ page, open, server }, info) => {
+  await server.tell({ signed_out: true });
+  await open(PLAY);
+  await playing(page);
+  await page.click('#save');
+  await expect(page.locator('#save-state')).toContainText('Waiting for Proton Drive', { timeout: 20_000 });
+  await page.goto(`${server.url}/admin`);
+  await expect(page.locator('.proton[data-state=signed_out]')).toBeVisible();
+  await shot(page, info, 'admin-signed-out');
+});
+
+test.describe('no uploader', () => {
+  test.use({ uploader: false });
+  test('not set up', async ({ page, open }, info) => {
+    await open('/admin');
+    await expect(page.locator('.proton[data-state=not_set_up]')).toBeVisible();
+    await shot(page, info, 'admin-not-set-up');
+  });
+});
