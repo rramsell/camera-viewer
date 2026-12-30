@@ -8,10 +8,10 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use tokio::process::Command;
 use tokio::sync::watch;
 
 use crate::config::{Config, Quality};
+use crate::ffmpeg::ffmpeg;
 use crate::health::Running;
 use crate::stream::{redact, rtsp_url, FAST_PROBE, RTSP_INPUT};
 use crate::{auth, AppState};
@@ -146,11 +146,7 @@ async fn refresh(cfg: Arc<Config>, slot: Arc<Slot>, cam: u32) {
     let counted = Running::new();
     let output = tokio::time::timeout(
         CAPTURE_TIMEOUT,
-        Command::new("ffmpeg")
-            .args(&args)
-            .stdin(Stdio::null())
-            .kill_on_drop(true)
-            .output(),
+        ffmpeg().args(&args).stdin(Stdio::null()).output(),
     )
     .await;
 

@@ -14,11 +14,12 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use tokio::io::AsyncReadExt;
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::sync::{broadcast, Notify};
 use tokio::task::JoinHandle;
 
 use crate::config::{Config, Quality};
+use crate::ffmpeg::ffmpeg;
 use crate::health::Running;
 use crate::mp4::{Segment, Splitter};
 use crate::stream::{log_stderr, rtsp_url, FAST_PROBE, RTSP_INPUT};
@@ -422,12 +423,11 @@ fn spawn_ffmpeg(
         "200000",
         "pipe:1",
     ]);
-    let mut child = Command::new("ffmpeg")
+    let mut child = ffmpeg()
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
         .spawn()?;
     let stderr = child.stderr.take().ok_or(std::io::ErrorKind::BrokenPipe)?;
     let prefix = format!("camera {cam} ({})", quality.label());

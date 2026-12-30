@@ -8,9 +8,10 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use tokio::io::AsyncWriteExt;
-use tokio::process::{Child, ChildStdin, Command};
+use tokio::process::{Child, ChildStdin};
 use tokio::time::timeout;
 
+use crate::ffmpeg::ffmpeg;
 use crate::problem::Problem;
 use crate::replay::even_times;
 use crate::stream::FAST_PROBE;
@@ -33,7 +34,7 @@ impl Film {
     /// `rate` is in frames a second.
     pub fn start(dir: &Path, rate: u32) -> Result<Self, Problem> {
         let path = dir.join("video.mp4");
-        let mut ffmpeg = Command::new("ffmpeg")
+        let mut ffmpeg = ffmpeg()
             .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "h264"])
             .args(["-framerate", &rate.to_string()])
             .args(FAST_PROBE)
@@ -44,14 +45,9 @@ impl Film {
             .args(["-fflags", "+bitexact", "-movflags", "+faststart"])
             .args(["-f", "mp4"])
             .arg(&path)
-            // None of ffmpeg's business.
-            .env_remove("DVR_PASS")
-            .env_remove("UI_PASSWORD")
-            .env_remove("UPLOADER_TOKEN")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
-            .kill_on_drop(true)
             .spawn()
             .map_err(|e| failed(&format!("cannot start ffmpeg: {e}")))?;
         let stdin = ffmpeg.stdin.take();
