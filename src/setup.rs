@@ -219,6 +219,20 @@ fn quote(v: &str) -> String {
     )
 }
 
+/// Empties a file, or makes a new one, that only its owner can read from before anything
+/// is in it. It is not replaced by another, which on Windows could have other permissions.
+fn open_private(path: &str) -> io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(path)?;
+    // One that was there already keeps its permissions when it is opened.
+    #[cfg(unix)]
+    file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    Ok(file)
+}
+
 fn write_env(path: &str, values: &Values) -> io::Result<()> {
     let mut out = String::new();
     for key in KEYS {
@@ -231,12 +245,11 @@ fn write_env(path: &str, values: &Values) -> io::Result<()> {
             let _ = writeln!(out, "{key}={}", quote(v));
         }
     }
-    std::fs::write(path, out)?;
+    open_private(path)?.write_all(out.as_bytes())?;
 
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        use std::os::unix::fs::MetadataExt;
         if let Ok(dir) = std::fs::metadata(".") {
             let _ = std::os::unix::fs::chown(path, Some(dir.uid()), Some(dir.gid()));
         }
@@ -299,6 +312,27 @@ mod tests {
         assert_eq!(keys, ["DVR_PASS", "CAMERAS", "UI_PASSWORD", "EXTRA"]);
         assert_eq!(read_env(path), values);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_file_is_private_before_anything_is_in_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("cv-setup-private-{}", std::process::id()));
+        let text = path.to_str().unwrap();
+        let _ = std::fs::remove_file(&path);
+        let check = || {
+            let about = open_private(text).unwrap().metadata().unwrap();
+            assert_eq!(
+                (about.permissions().mode() & 0o777, about.len()),
+                (0o600, 0)
+            );
+        };
+        check();
+        std::fs::write(&path, "UI_PASSWORD='old'").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        check();
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

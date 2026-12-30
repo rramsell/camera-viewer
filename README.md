@@ -65,6 +65,7 @@ choose **Add to Home screen**.
 | `just unserve` | Stop publishing on Tailscale                             |
 | `just check`   | Format, lint and test (needs Rust and ffmpeg)            |
 | `just audit`   | Look for known problems in the dependencies              |
+| `just versions` | See whether ffmpeg or Proton's tool has a newer version (needs Node 22) |
 | `just e2e`     | Test the pages in Chromium (also needs Node 22)          |
 | `just shots`   | Take pictures of every view, with invented recordings    |
 | `just containers` | Test the real images with a fake DVR and a fake Proton |
@@ -198,6 +199,7 @@ src/
   devices.rs    persistent signed-in device store
   stream.rs     WebSocket video relay for each viewer
   feed.rs       one shared ffmpeg per camera and quality
+  ffmpeg.rs     starts every ffmpeg, without this program's secrets
   dvr/          read-only client for the DVR's recordings
   recordings.rs which days have recordings, and the list of them
   replay.rs     WebSocket playback of one recording
@@ -213,6 +215,7 @@ src/
   setup.rs      interactive .env writer
 web/            the pages: plain HTML, CSS and JavaScript modules, built into the binary
 examples/       a stand-in for Proton's tool, for tests
+scripts/        looks for newer versions of what the Dockerfile pins
 e2e/            tests of the pages and of the containers; not part of the images
 assets/         app icons
 ```

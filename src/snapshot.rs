@@ -8,12 +8,12 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use tokio::process::Command;
 use tokio::sync::watch;
 
 use crate::config::{Config, Quality};
+use crate::ffmpeg::ffmpeg;
 use crate::health::Running;
-use crate::stream::{redact, rtsp_url, FAST_PROBE, RTSP_INPUT};
+use crate::stream::{loggable, rtsp_url, FAST_PROBE, RTSP_INPUT};
 use crate::{auth, AppState};
 
 const MAX_AGE: Duration = Duration::from_secs(20);
@@ -146,11 +146,7 @@ async fn refresh(cfg: Arc<Config>, slot: Arc<Slot>, cam: u32) {
     let counted = Running::new();
     let output = tokio::time::timeout(
         CAPTURE_TIMEOUT,
-        Command::new("ffmpeg")
-            .args(&args)
-            .stdin(Stdio::null())
-            .kill_on_drop(true)
-            .output(),
+        ffmpeg().args(&args).stdin(Stdio::null()).output(),
     )
     .await;
 
@@ -164,7 +160,7 @@ async fn refresh(cfg: Arc<Config>, slot: Arc<Slot>, cam: u32) {
         Ok(Ok(out)) => {
             let err = String::from_utf8_lossy(&out.stderr);
             let reason = err.lines().last().unwrap_or("no image");
-            format!("({}): {}", out.status, redact(reason, &cfg))
+            format!("({}): {}", out.status, loggable(reason, &cfg))
         }
         Ok(Err(e)) => format!("could not run ffmpeg: {e}"),
         Err(_) => "timed out".into(),

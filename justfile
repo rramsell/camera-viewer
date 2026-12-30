@@ -65,6 +65,10 @@ audit:
     cargo deny check
     npm --prefix e2e audit
 
+# See whether ffmpeg or Proton's tool, which the Dockerfile pins, has a newer version (requires Node 22)
+versions:
+    node scripts/versions.mjs
+
 # Test the pages in a browser, against a fake DVR (also requires Node 22)
 e2e:
     npm --prefix e2e ci --no-audit --no-fund
