@@ -12,9 +12,10 @@ use tokio::process::{Child, ChildStdin};
 use tokio::time::timeout;
 
 use crate::ffmpeg::ffmpeg;
+use crate::pages::one_line;
 use crate::problem::Problem;
 use crate::replay::even_times;
-use crate::stream::FAST_PROBE;
+use crate::stream::{log_stderr, FAST_PROBE};
 
 const FFMPEG_WAIT: Duration = Duration::from_secs(60);
 
@@ -47,9 +48,13 @@ impl Film {
             .arg(&path)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| failed(&format!("cannot start ffmpeg: {e}")))?;
+        if let Some(stderr) = ffmpeg.stderr.take() {
+            // This one is never told the DVR's address or password.
+            log_stderr(stderr, "save".into(), one_line);
+        }
         let stdin = ffmpeg.stdin.take();
         let stdin = stdin.ok_or_else(|| failed("ffmpeg has no input"))?;
         Ok(Film {

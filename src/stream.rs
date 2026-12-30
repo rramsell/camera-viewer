@@ -1,5 +1,4 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
@@ -8,8 +7,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::ChildStderr;
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 
@@ -59,18 +57,27 @@ pub fn redact(text: &str, cfg: &Config) -> String {
     out
 }
 
-/// Copies ffmpeg's stderr to the log line by line, prefixed and redacted. Reads
-/// until ffmpeg closes it, so ffmpeg never fails writing to a closed pipe. Ends with
-/// the last few lines.
-pub fn log_stderr(stderr: ChildStderr, prefix: String, cfg: Arc<Config>) -> JoinHandle<String> {
+/// What ffmpeg said, fit for the log: without the DVR password, and on one line, since
+/// some of it was sent by the DVR.
+pub fn loggable(text: &str, cfg: &Config) -> String {
+    one_line(&redact(text, cfg))
+}
+
+/// Copies ffmpeg's stderr to the log line by line, prefixed, and made fit for it by
+/// `clean`. Reads until ffmpeg closes it, so ffmpeg never fails writing to a closed pipe.
+/// Ends with the last few lines.
+pub fn log_stderr(
+    stderr: impl AsyncRead + Unpin + Send + 'static,
+    prefix: String,
+    clean: impl Fn(&str) -> String + Send + 'static,
+) -> JoinHandle<String> {
     tokio::spawn(async move {
         let mut reader = BufReader::new(stderr);
         let mut line = Vec::new();
         let mut last = VecDeque::new();
         while matches!(reader.read_until(b'\n', &mut line).await, Ok(n) if n > 0) {
             let text = String::from_utf8_lossy(&line);
-            // Some of it was sent by the DVR.
-            let text = one_line(&redact(text.trim_end(), &cfg));
+            let text = clean(text.trim_end());
             eprintln!("{prefix}: ffmpeg: {text}");
             last.push_back(text);
             if last.len() > 3 {
@@ -233,6 +240,19 @@ mod tests {
             "rtsp://***@10.0.0.9:554/ch01/0: Connection refused"
         );
         assert_eq!(redact("bad p@ss:word here", &c), "bad *** here");
+    }
+
+    #[tokio::test]
+    async fn what_ffmpeg_says_is_made_fit_for_the_log() {
+        let c = cfg("admin", "p@ss:word");
+        let url = rtsp_url(&c, 1, Quality::Main);
+        let said = format!("first\n{url}: \u{1b}[2Jgone\rforged\u{202e}\n");
+        let clean = move |text: &str| loggable(text, &c);
+        let last = log_stderr(std::io::Cursor::new(said), "test".into(), clean);
+        assert_eq!(
+            last.await.unwrap(),
+            "first; rtsp://***@10.0.0.9:554/ch01/0:  [2Jgone forged "
+        );
     }
 
     #[test]

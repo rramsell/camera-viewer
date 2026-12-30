@@ -22,7 +22,7 @@ use crate::config::{Config, Quality};
 use crate::ffmpeg::ffmpeg;
 use crate::health::Running;
 use crate::mp4::{Segment, Splitter};
-use crate::stream::{log_stderr, rtsp_url, FAST_PROBE, RTSP_INPUT};
+use crate::stream::{log_stderr, loggable, rtsp_url, FAST_PROBE, RTSP_INPUT};
 
 /// How long ffmpeg keeps running after the last viewer leaves.
 pub const LINGER: Duration = Duration::from_secs(20);
@@ -431,7 +431,9 @@ fn spawn_ffmpeg(
         .spawn()?;
     let stderr = child.stderr.take().ok_or(std::io::ErrorKind::BrokenPipe)?;
     let prefix = format!("camera {cam} ({})", quality.label());
-    Ok((child, log_stderr(stderr, prefix, cfg.clone())))
+    let cfg = cfg.clone();
+    let clean = move |text: &str| loggable(text, &cfg);
+    Ok((child, log_stderr(stderr, prefix, clean)))
 }
 
 /// Reads ffmpeg's output into the feed. Returns why that failed, or `None` once told to
