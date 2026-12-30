@@ -277,6 +277,7 @@ async fn every_answer_has_the_security_headers() {
         assert!(head.contains("frame-ancestors 'none'") && !head.contains("unsafe-"));
         assert!(head.contains("x-content-type-options: nosniff"));
         assert!(head.contains("referrer-policy: same-origin"));
+        assert!(head.contains("cross-origin-resource-policy: same-origin"));
         if head.contains("text/html") {
             assert!(head.contains("cache-control: no-store"), "{path}");
             assert!(!body.contains("{{") && !body.contains("<style") && !body.contains("style="));

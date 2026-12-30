@@ -105,6 +105,8 @@ test('keyboard only', async ({ page, open }) => {
   await page.keyboard.press('Enter');
   await expect(page.locator('#date')).toHaveText('Sunday, December 13');
   await expect(page.locator('.date[data-date="2026-12-13"]')).toBeFocused();
+  // Until the day has loaded there is nothing in the list to reach.
+  await expect(page.locator('.recording').first()).toBeVisible();
   await tabTo('.recording');
   await page.keyboard.press('Enter');
   await playing(page);

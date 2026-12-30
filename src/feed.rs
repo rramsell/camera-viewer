@@ -14,14 +14,15 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use tokio::io::AsyncReadExt;
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::sync::{broadcast, Notify};
 use tokio::task::JoinHandle;
 
 use crate::config::{Config, Quality};
+use crate::ffmpeg::ffmpeg;
 use crate::health::Running;
 use crate::mp4::{Segment, Splitter};
-use crate::stream::{log_stderr, rtsp_url, FAST_PROBE, RTSP_INPUT};
+use crate::stream::{log_stderr, loggable, rtsp_url, FAST_PROBE, RTSP_INPUT};
 
 /// How long ffmpeg keeps running after the last viewer leaves.
 pub const LINGER: Duration = Duration::from_secs(20);
@@ -35,6 +36,9 @@ const MAX_GOP_BYTES: usize = 8 << 20;
 const MAX_QUEUED_BYTES: usize = 64 << 20;
 /// Viewers of one camera at one quality.
 const MAX_VIEWERS: usize = 10;
+/// Of those, the most on one device, so that a lost phone cannot keep the others from
+/// watching. More than one, for a second tab and for a connection that has yet to end.
+const MAX_FROM_ONE: usize = 3;
 /// ffmpeg exits by itself when the DVR stalls; this is a backstop.
 const READ_TIMEOUT: Duration = Duration::from_secs(20);
 /// Matches the Linux pipe buffer, so one read usually drains it.
@@ -102,7 +106,8 @@ struct FeedState {
     /// Sizes of the fragments the channel can still hold, oldest first.
     queued: VecDeque<usize>,
     queued_bytes: usize,
-    viewers: usize,
+    /// How many there are on each device, by its public id.
+    viewers: HashMap<String, usize>,
     /// Changes whenever a viewer joins or the last one leaves, so a pending
     /// linger timeout can tell it is out of date.
     idle_generation: u64,
@@ -120,11 +125,12 @@ pub struct Subscription {
     /// The feed was already running when this viewer joined.
     pub shared: bool,
     feed: Arc<Feed>,
+    device: String,
 }
 
 impl Drop for Subscription {
     fn drop(&mut self) {
-        self.feed.leave();
+        self.feed.leave(&self.device);
     }
 }
 
@@ -144,21 +150,26 @@ impl Feeds {
     }
 
     /// Joins the running feed for this camera and quality, starting one if needed.
-    /// Returns `None` if it already has as many viewers as allowed.
-    pub fn join(self: &Arc<Self>, cam: u32, quality: Quality) -> Option<Subscription> {
+    /// Returns `None` if it already has as many viewers as allowed, in all or on `device`.
+    pub fn join(
+        self: &Arc<Self>,
+        cam: u32,
+        quality: Quality,
+        device: &str,
+    ) -> Option<Subscription> {
         let key = (cam, quality);
         let mut live = self.live.lock().unwrap();
         if let Some(feed) = live.get(&key) {
-            if feed.state.lock().unwrap().viewers >= MAX_VIEWERS {
+            if feed.state.lock().unwrap().is_full_for(device) {
                 return None;
             }
-            if let Some(sub) = Feed::subscribe(feed, true) {
+            if let Some(sub) = Feed::subscribe(feed, true, device) {
                 return Some(sub);
             }
         }
         let (tx, _) = broadcast::channel(CHANNEL_CAPACITY);
         let feed = Arc::new(Feed::new(tx));
-        let sub = Feed::subscribe(&feed, false).expect("a new feed is open");
+        let sub = Feed::subscribe(&feed, false, device).expect("a new feed is open");
         live.insert(key, feed.clone());
         tokio::spawn(run(self.clone(), key, feed));
         Some(sub)
@@ -195,7 +206,7 @@ impl Feeds {
             past.video = past.video.max(last);
             streams.push(Stream {
                 quality,
-                viewers: s.viewers,
+                viewers: s.watching(),
                 running: feed.started.elapsed(),
                 quiet: last.map(|t| t.elapsed()),
                 rate: rate(&s.recent),
@@ -234,6 +245,17 @@ fn rate(recent: &VecDeque<(Instant, usize, u32)>) -> Option<(f64, f64)> {
     Some((f64::from(pictures) / seconds, bytes as f64 * 8.0 / seconds))
 }
 
+impl FeedState {
+    fn watching(&self) -> usize {
+        self.viewers.values().sum()
+    }
+
+    fn is_full_for(&self, device: &str) -> bool {
+        let mine = self.viewers.get(device).copied().unwrap_or(0);
+        self.watching() >= MAX_VIEWERS || mine >= MAX_FROM_ONE
+    }
+}
+
 impl Feed {
     fn new(tx: broadcast::Sender<Chunk>) -> Self {
         Feed {
@@ -247,10 +269,10 @@ impl Feed {
         }
     }
 
-    fn subscribe(feed: &Arc<Self>, shared: bool) -> Option<Subscription> {
+    fn subscribe(feed: &Arc<Self>, shared: bool, device: &str) -> Option<Subscription> {
         let mut s = feed.state.lock().unwrap();
         let rx = s.tx.as_ref()?.subscribe();
-        s.viewers += 1;
+        *s.viewers.entry(device.to_string()).or_default() += 1;
         s.idle_generation += 1;
         let has_keyframe = s.gop_valid && !s.gop.is_empty();
         let mut backlog: Vec<Bytes> = s.init.iter().cloned().collect();
@@ -263,13 +285,19 @@ impl Feed {
             rx,
             shared,
             feed: feed.clone(),
+            device: device.to_string(),
         })
     }
 
-    fn leave(self: &Arc<Self>) {
+    fn leave(self: &Arc<Self>, device: &str) {
         let mut s = self.state.lock().unwrap();
-        s.viewers = s.viewers.saturating_sub(1);
-        if s.viewers > 0 || s.tx.is_none() {
+        if let Some(mine) = s.viewers.get_mut(device) {
+            *mine -= 1;
+            if *mine == 0 {
+                s.viewers.remove(device);
+            }
+        }
+        if !s.viewers.is_empty() || s.tx.is_none() {
             return;
         }
         s.idle_generation += 1;
@@ -280,7 +308,7 @@ impl Feed {
             rt.spawn(async move {
                 tokio::time::sleep(LINGER).await;
                 let s = feed.state.lock().unwrap();
-                if s.viewers == 0 && s.idle_generation == generation {
+                if s.viewers.is_empty() && s.idle_generation == generation {
                     feed.stop.notify_one();
                 }
             });
@@ -422,16 +450,17 @@ fn spawn_ffmpeg(
         "200000",
         "pipe:1",
     ]);
-    let mut child = Command::new("ffmpeg")
+    let mut child = ffmpeg()
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
         .spawn()?;
     let stderr = child.stderr.take().ok_or(std::io::ErrorKind::BrokenPipe)?;
     let prefix = format!("camera {cam} ({})", quality.label());
-    Ok((child, log_stderr(stderr, prefix, cfg.clone())))
+    let cfg = cfg.clone();
+    let clean = move |text: &str| loggable(text, &cfg);
+    Ok((child, log_stderr(stderr, prefix, clean)))
 }
 
 /// Reads ffmpeg's output into the feed. Returns why that failed, or `None` once told to
@@ -492,7 +521,7 @@ mod tests {
     #[tokio::test]
     async fn late_joiner_gets_init_and_fragments_since_last_keyframe() {
         let f = feed();
-        let first = Feed::subscribe(&f, false).unwrap();
+        let first = Feed::subscribe(&f, false, "a").unwrap();
         assert!(first.backlog.is_empty() && !first.has_keyframe);
 
         f.publish(Segment::Init(Bytes::from_static(b"I"))).unwrap();
@@ -501,7 +530,7 @@ mod tests {
         f.publish(frag(3, true)).unwrap();
         f.publish(frag(4, false)).unwrap();
 
-        let late = Feed::subscribe(&f, true).unwrap();
+        let late = Feed::subscribe(&f, true, "a").unwrap();
         assert!(late.has_keyframe && late.shared);
         assert_eq!(firsts(&late.backlog), [b'I', 3, 4]);
 
@@ -522,19 +551,19 @@ mod tests {
             pictures: 1,
         })
         .unwrap();
-        let sub = Feed::subscribe(&f, true).unwrap();
+        let sub = Feed::subscribe(&f, true, "a").unwrap();
         assert!(!sub.has_keyframe);
         assert_eq!(firsts(&sub.backlog), [b'I']);
         f.publish(frag(3, true)).unwrap();
-        assert!(Feed::subscribe(&f, true).unwrap().has_keyframe);
+        assert!(Feed::subscribe(&f, true, "a").unwrap().has_keyframe);
     }
 
     #[tokio::test]
     async fn closed_feed_refuses_viewers_and_ends_receivers() {
         let f = feed();
-        let mut sub = Feed::subscribe(&f, false).unwrap();
+        let mut sub = Feed::subscribe(&f, false, "a").unwrap();
         f.close();
-        assert!(Feed::subscribe(&f, true).is_none());
+        assert!(Feed::subscribe(&f, true, "a").is_none());
         assert!(matches!(
             sub.rx.recv().await,
             Err(broadcast::error::RecvError::Closed)
@@ -552,11 +581,11 @@ mod tests {
                     .is_ok()
             }
         };
-        let a = Feed::subscribe(&f, false).unwrap();
+        let a = Feed::subscribe(&f, false, "a").unwrap();
         drop(a);
         tokio::time::sleep(LINGER / 2).await;
         // A viewer arriving during the linger cancels the pending stop.
-        let b = Feed::subscribe(&f, true).unwrap();
+        let b = Feed::subscribe(&f, true, "a").unwrap();
         tokio::time::sleep(LINGER).await;
         assert!(!stopped().await);
         drop(b);
@@ -572,18 +601,40 @@ mod tests {
             (k == "DVR_HOST").then(|| "127.0.0.1".to_string())
         }));
         let feeds = Feeds::new(cfg);
-        let a = feeds.join(1, Quality::Main).unwrap();
-        let b = feeds.join(1, Quality::Main).unwrap();
-        let c = feeds.join(1, Quality::Sub).unwrap();
+        let a = feeds.join(1, Quality::Main, "a").unwrap();
+        let b = feeds.join(1, Quality::Main, "a").unwrap();
+        let c = feeds.join(1, Quality::Sub, "a").unwrap();
         assert!(!a.shared && b.shared && !c.shared);
         assert_eq!(feeds.running(), 2);
 
         let more: Vec<_> = (2..MAX_VIEWERS)
-            .map(|_| feeds.join(1, Quality::Main).unwrap())
+            .map(|n| feeds.join(1, Quality::Main, &n.to_string()).unwrap())
             .collect();
-        assert!(feeds.join(1, Quality::Main).is_none(), "full");
+        assert!(feeds.join(1, Quality::Main, "z").is_none(), "full");
         drop(more);
-        assert!(feeds.join(1, Quality::Main).is_some());
+        assert!(feeds.join(1, Quality::Main, "a").is_some());
+    }
+
+    #[tokio::test]
+    async fn one_device_cannot_take_every_place() {
+        let feeds = Feeds::new(Arc::new(Config::from_lookup(|_| None)));
+        let mut lost: Vec<_> = (0..MAX_FROM_ONE)
+            .map(|_| feeds.join(1, Quality::Main, "lost").unwrap())
+            .collect();
+        assert!(feeds.join(1, Quality::Main, "lost").is_none());
+        assert!(feeds.join(1, Quality::Main, "other").is_some());
+        assert!(
+            feeds.join(1, Quality::Sub, "lost").is_some(),
+            "another stream"
+        );
+        lost.pop();
+        lost.push(feeds.join(1, Quality::Main, "lost").expect("one has left"));
+        assert!(feeds.join(1, Quality::Main, "lost").is_none());
+
+        drop(lost);
+        let live = feeds.live.lock().unwrap();
+        let state = live[&(1, Quality::Main)].state.lock().unwrap();
+        assert!(state.viewers.is_empty(), "nobody is remembered for nothing");
     }
 
     #[test]
@@ -632,7 +683,7 @@ mod tests {
         let feeds = Feeds::new(cfg);
         assert!(feeds.health(1).0.is_empty() && feeds.health(1).1.video.is_none());
         let f = feed();
-        let _viewer = Feed::subscribe(&f, false).unwrap();
+        let _viewer = Feed::subscribe(&f, false, "a").unwrap();
         feeds
             .live
             .lock()

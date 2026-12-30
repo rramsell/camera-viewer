@@ -23,18 +23,19 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use time::PrimitiveDateTime;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, watch};
 use tokio::time::{interval, timeout, Instant};
 
 use crate::config::Config;
 use crate::dvr::clock::{format_time, from_micros, parse_time};
 use crate::dvr::{Channel, DvrError, Frame};
+use crate::ffmpeg::ffmpeg;
 use crate::health::Running;
 use crate::mp4::{Segment, Splitter};
 use crate::recordings::Starting;
 use crate::source::{frame_rate, read_opening, Place, Source};
-use crate::stream::{log_stderr, CLOSE_SIGNED_OUT, FAST_PROBE, SEND_TIMEOUT};
+use crate::stream::{log_stderr, loggable, CLOSE_SIGNED_OUT, FAST_PROBE, SEND_TIMEOUT};
 use crate::{auth, AppState};
 
 /// Longer than any recording.
@@ -404,15 +405,16 @@ fn spawn_ffmpeg(cfg: &Arc<Config>, cam: u32, rate: u32) -> std::io::Result<Child
         "500000",
         "pipe:1",
     ]);
-    let mut child = Command::new("ffmpeg")
+    let mut child = ffmpeg()
         .args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
         .spawn()?;
     if let Some(stderr) = child.stderr.take() {
-        log_stderr(stderr, format!("camera {cam} (playback)"), cfg.clone());
+        let cfg = cfg.clone();
+        let clean = move |text: &str| loggable(text, &cfg);
+        log_stderr(stderr, format!("camera {cam} (playback)"), clean);
     }
     Ok(child)
 }

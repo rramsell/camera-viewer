@@ -11,6 +11,7 @@ mod config;
 mod devices;
 mod dvr;
 mod feed;
+mod ffmpeg;
 mod files;
 mod health;
 mod limit;
