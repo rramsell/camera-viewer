@@ -25,7 +25,7 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-
 [dev-dependencies]
 tokio = { version = "1", features = ["io-std", "test-util"] }
 # The WebSocket client half of what axum already uses.
-tokio-tungstenite = "0.29"
+tokio-tungstenite = "0.30"
 
 [profile.release]
 opt-level = 3
