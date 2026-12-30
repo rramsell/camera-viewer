@@ -38,7 +38,8 @@ only the latest version is supported.
 
 A trusted device stays signed in. Whoever holds it unlocked can do this without the password:
 
-- watch every camera, and see its still pictures;
+- watch every camera, in at most three of the ten places at each quality, and see its still
+  pictures;
 - list and play every recording on the DVR, two at a time;
 - save any of them to Proton Drive, with up to 40 waiting that were asked for on that device,
   and try again, send again or cancel any save, also those of other devices;
@@ -87,7 +88,8 @@ not only the folder for recordings. Proton offers no narrower one.
 - ffmpeg, which reads whatever the DVR sends, runs in the viewer and not in the uploader. The
   uploader gets finished files and does not look into them. A DVR that could take over ffmpeg
   would get what the viewer has, the DVR's and the web password and the uploader's token, but not
-  the Proton session.
+  the Proton session. ffmpeg is not given those secrets when it starts, except the DVR's password
+  where it needs that to connect, but it runs as the same user as the viewer, so do not count on it.
 - The uploader can connect to the viewer's page like anyone on your tailnet. So if it were taken
   over, it could keep new devices from signing in by posting wrong passwords, but could not
   sign in itself.
@@ -104,4 +106,5 @@ not only the folder for recordings. Proton offers no narrower one.
 ## Checks
 
 [docs/CHECKS.md](docs/CHECKS.md) names the test that proves each security requirement.
-`just audit` looks for known problems in the dependencies.
+`just audit` looks for known problems in the dependencies, and `just versions` for newer versions
+of ffmpeg and Proton's tool. CI runs both every week.
