@@ -12,6 +12,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 
 use crate::config::{Config, Quality};
+use crate::devices::id_of;
 use crate::pages::one_line;
 use crate::{auth, AppState};
 
@@ -127,7 +128,7 @@ pub async fn ws_handler(
 async fn relay(state: AppState, token: String, cam: u32, quality: Quality, socket: WebSocket) {
     let label = quality.label();
     let started = Instant::now();
-    let Some(mut sub) = state.feeds.join(cam, quality) else {
+    let Some(mut sub) = state.feeds.join(cam, quality, &id_of(&token)) else {
         eprintln!("camera {cam} ({label}): viewer refused; too many are watching");
         return;
     };

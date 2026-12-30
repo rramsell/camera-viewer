@@ -159,7 +159,7 @@ async fn looking_at_health_starts_nothing() {
     let mut sub = site
         .state
         .feeds
-        .join(1, crate::config::Quality::Sub)
+        .join(1, crate::config::Quality::Sub, "a")
         .unwrap();
     assert!(sub.rx.recv().await.is_err());
     drop(sub);
