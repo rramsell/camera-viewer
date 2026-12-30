@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use axum::extract::{Path, Request, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 
@@ -152,6 +152,12 @@ pub async fn security_headers(req: Request, next: Next) -> Response {
         // Not `no-referrer`: with that, browsers send `Origin: null` with this site's
         // own forms, and `same_origin` would refuse them. Other sites get nothing.
         (header::REFERRER_POLICY, "same-origin"),
+        // Other machines in a tailnet are "same-site", so their pages could otherwise
+        // show a camera's picture to someone who is signed in here.
+        (
+            HeaderName::from_static("cross-origin-resource-policy"),
+            "same-origin",
+        ),
     ] {
         headers.insert(name, HeaderValue::from_static(value));
     }
